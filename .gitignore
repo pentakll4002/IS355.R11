@@ -4,18 +4,41 @@ frontend/node_modules/
 package-lock.json
 frontend/package-lock.json
 
-# Hardhat build artifacts and cache
+# Hardhat build artifacts, cache & coverage
 artifacts/
 cache/
+coverage/
+coverage.json
+typechain-types/
 
 # Frontend production build
 frontend/dist/
 
-# Python cache & local IPFS cache
+# Python virtual environments, cache & local IPFS cache
+.venv/
+venv/
+env/
+__pycache__/
 backend/__pycache__/
 backend/ipfs_cache/
 *.pyc
+*.pyo
+
+# AI agent skills & local working artifacts
+.agents/
+.taste-skill/
+skills-lock.json
 
 # Environment files
 .env
+.env.*
+!.env.example
+
+# Logs
 *.log
+
+# IDE & OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
