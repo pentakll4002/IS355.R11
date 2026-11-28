@@ -1,239 +1,616 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { ethers } from 'ethers';
 import contractsConfig from './contracts/config.json';
 import ClubDAOAbi from './contracts/ClubDAO.json';
 import ClubGovTokenAbi from './contracts/ClubGovToken.json';
 import ClubMembershipNFTAbi from './contracts/ClubMembershipNFT.json';
-import './App.css';
 
-const STATE_NAMES = ['Pending', 'Active', 'Defeated', 'Succeeded', 'Executed'];
 const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8000';
+const EXPECTED_CHAIN_ID = Number(contractsConfig.chainId || 31337);
+const EXPECTED_CHAIN_HEX = '0x' + EXPECTED_CHAIN_ID.toString(16);
+
+const STATE_META = {
+  0: { label: 'Chờ mở', slug: 'pending' },
+  1: { label: 'Đang biểu quyết', slug: 'active' },
+  2: { label: 'Không đạt', slug: 'defeated' },
+  3: { label: 'Đạt điều kiện', slug: 'succeeded' },
+  4: { label: 'Đã giải ngân', slug: 'executed' },
+};
+
+const NAV_ITEMS = [
+  { id: 'board', label: 'Bảng đề xuất' },
+  { id: 'propose', label: 'Tạo đề xuất' },
+  { id: 'ipfs', label: 'Tài liệu IPFS' },
+  { id: 'paper', label: 'Lý thuyết' },
+];
+
+const IPFS_LIBRARY = [
+  {
+    category: 'Quy chế quản trị',
+    title: 'Hiến pháp DAO (constitution.json)',
+    description:
+      'Quy định về điều kiện thành viên NFT, tỷ lệ Quorum tối thiểu 20%, cơ chế biểu quyết theo snapshot và quy trình tự động giải ngân.',
+    cid: 'QmConstitutionJSON123456789UITDAO',
+  },
+  {
+    category: 'Báo cáo tài chính',
+    title: 'Dự toán mua sắm Q1 (financial_report_q1.json)',
+    description:
+      'Bảng dự toán chi tiết từng hạng mục thiết bị phần cứng, báo giá tham chiếu từ nhà cung cấp và xác nhận của ban kiểm soát.',
+    cid: 'QmFinancialReportQ12026UITBlockchain',
+  },
+  {
+    category: 'Hồ sơ đề xuất mẫu',
+    title: 'Kế hoạch trang bị Lab (proposal_equipments.md)',
+    description:
+      'Mục đích đầu tư, lộ trình triển khai 3 tuần và danh mục thiết bị phục vụ nghiên cứu Blockchain và bảo mật ví lạnh.',
+    cid: 'QmProposalEquipmentsLab2026UIT',
+  },
+];
+
+function formatNumber(val, maxDecimals = 2) {
+  const num = Number(val);
+  if (!Number.isFinite(num)) return '0';
+  return num.toLocaleString('en-US', {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: maxDecimals,
+  });
+}
+
+function shortAddress(addr) {
+  if (!addr || addr.length < 12) return addr || '';
+  return `${addr.slice(0, 6)}...${addr.slice(-4)}`;
+}
+
+function formatCountdown(secondsLeft) {
+  if (secondsLeft <= 0) return 'Hết hạn biểu quyết';
+  const hrs = Math.floor(secondsLeft / 3600);
+  const mins = Math.floor((secondsLeft % 3600) / 60);
+  const secs = secondsLeft % 60;
+  const pad = (n) => String(n).padStart(2, '0');
+  if (hrs > 0) return `Còn ${pad(hrs)}:${pad(mins)}:${pad(secs)}`;
+  return `Còn ${pad(mins)}:${pad(secs)}`;
+}
+
+function formatIpfsContent(data) {
+  if (!data) return '';
+  if (typeof data.content === 'string') {
+    const trimmed = data.content.trim();
+    if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+      try {
+        return JSON.stringify(JSON.parse(trimmed), null, 2);
+      } catch {
+        return data.content;
+      }
+    }
+    return data.content;
+  }
+  return JSON.stringify(data.content || data, null, 2);
+}
 
 export default function App() {
   const [account, setAccount] = useState('');
   const [chainId, setChainId] = useState(null);
   const [ethBalance, setEthBalance] = useState('0');
-  const [tokenBalance, setTokenBalance] = useState('0');
+  const [tokenBalance, setTokenBalance] = useState(0);
+  const [totalTokenSupply, setTotalTokenSupply] = useState(10000);
+  const [quorumPercentage, setQuorumPercentage] = useState(
+    Number(contractsConfig.quorumPercentage || 20)
+  );
   const [hasNFT, setHasNFT] = useState(false);
   const [backendVerified, setBackendVerified] = useState(null);
-  
-  const [activeTab, setActiveTab] = useState('board'); // 'board' | 'propose' | 'ipfs' | 'paper'
-  const [proposals, setProposals] = useState([]);
-  const [treasuryBalance, setTreasuryBalance] = useState('0');
-  const [loading, setLoading] = useState(false);
-  const [msg, setMsg] = useState({ text: '', type: '' });
 
-  // Form tạo đề xuất
+  const [activeTab, setActiveTab] = useState('board');
+  const [proposals, setProposals] = useState([]);
+  const [treasuryBalance, setTreasuryBalance] = useState('0.000');
+  const [loading, setLoading] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [banner, setBanner] = useState({ text: '', type: '' });
+
+  // Chain clock offset = latestBlock.timestamp - localNowSeconds
+  const [clockOffset, setClockOffset] = useState(0);
+  const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
+  const autoRefreshedIdsRef = useRef(new Set());
+
+  // Copy feedback state
+  const [copiedKey, setCopiedKey] = useState('');
+
+  // Proposal form state & inline field errors
   const [formTitle, setFormTitle] = useState('');
   const [formRecipient, setFormRecipient] = useState('');
   const [formAmount, setFormAmount] = useState('');
   const [formDescription, setFormDescription] = useState('');
+  const [formErrors, setFormErrors] = useState({});
+  const [formStatus, setFormStatus] = useState('');
 
-  // Modal xem IPFS
+  // IPFS modal state
+  const [ipfsModalOpen, setIpfsModalOpen] = useState(false);
   const [selectedIpfsData, setSelectedIpfsData] = useState(null);
   const [loadingIpfs, setLoadingIpfs] = useState(false);
 
-  // Khởi tạo kết nối ví MetaMask
-  const connectWallet = async () => {
-    if (!window.ethereum) {
-      alert("Vui lòng cài đặt ví MetaMask trên trình duyệt!");
-      return;
-    }
-    try {
-      setLoading(true);
-      const provider = new ethers.BrowserProvider(window.ethereum);
-      const accounts = await provider.send("eth_requestAccounts", []);
-      const network = await provider.getNetwork();
-      
-      const currentAccount = accounts[0];
-      setAccount(currentAccount);
-      setChainId(Number(network.chainId));
+  const isWrongNetwork = Boolean(account && chainId !== null && chainId !== EXPECTED_CHAIN_ID);
+  const defaultRequiredQuorum = (totalTokenSupply * quorumPercentage) / 100;
+  const votingSharePct =
+    totalTokenSupply > 0 ? ((tokenBalance / totalTokenSupply) * 100).toFixed(1) : '0.0';
+  const activeProposalCount = proposals.filter((p) => p.state === 1).length;
 
-      await refreshUserData(currentAccount, provider);
-      await loadProposals(provider);
-      setMsg({ text: "Kết nối ví MetaMask thành công!", type: "success" });
-    } catch (err) {
-      console.error(err);
-      setMsg({ text: "Lỗi kết nối ví: " + err.message, type: "danger" });
-    } finally {
-      setLoading(false);
+  const copyText = async (text, key) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedKey(key);
+      setTimeout(() => {
+        setCopiedKey((prev) => (prev === key ? '' : prev));
+      }, 1800);
+    } catch {
+      setBanner({ text: 'Không thể sao chép vào khay nhớ tạm.', type: 'warning' });
     }
   };
 
-  const verifyWithBackend = async (walletAddress) => {
+  const verifyWithBackend = useCallback(async (walletAddress) => {
+    if (!walletAddress) {
+      setBackendVerified(null);
+      return;
+    }
     try {
       const resp = await fetch(`${BACKEND_URL}/api/voter-status/${walletAddress}`);
       if (resp.ok) {
         const data = await resp.json();
         setBackendVerified(data);
+      } else {
+        setBackendVerified(null);
       }
-    } catch (e) {
-      console.warn("Backend Web3.py offline hoặc chưa kết nối:", e);
+    } catch {
       setBackendVerified(null);
-    }
-  };
-
-  const refreshUserData = async (walletAddress, provider) => {
-    try {
-      // 1. Số dư ETH
-      const balanceWei = await provider.getBalance(walletAddress);
-      setEthBalance(parseFloat(ethers.formatEther(balanceWei)).toFixed(4));
-
-      // 2. Token ERC-20
-      const tokenContract = new ethers.Contract(contractsConfig.ClubGovToken, ClubGovTokenAbi, provider);
-      const tBalance = await tokenContract.balanceOf(walletAddress);
-      setTokenBalance(parseFloat(ethers.formatEther(tBalance)).toFixed(2));
-
-      // 3. Thẻ thành viên NFT ERC-721
-      const nftContract = new ethers.Contract(contractsConfig.ClubMembershipNFT, ClubMembershipNFTAbi, provider);
-      const isMem = await nftContract.isMember(walletAddress);
-      setHasNFT(isMem);
-
-      // 4. Số dư Treasury
-      const daoContract = new ethers.Contract(contractsConfig.ClubDAO, ClubDAOAbi, provider);
-      const tWei = await daoContract.getTreasuryBalance();
-      setTreasuryBalance(parseFloat(ethers.formatEther(tWei)).toFixed(3));
-
-      // 5. Xác thực qua Backend Web3.py (Tiêu chí 2)
-      await verifyWithBackend(walletAddress);
-    } catch (e) {
-      console.warn("Lỗi đọc dữ liệu on-chain:", e);
-    }
-  };
-
-  const loadProposals = async (provider) => {
-    try {
-      const daoContract = new ethers.Contract(contractsConfig.ClubDAO, ClubDAOAbi, provider);
-      const count = await daoContract.proposalCount();
-      const list = [];
-
-      for (let i = 1; i <= Number(count); i++) {
-        const p = await daoContract.getProposal(i);
-        list.push({
-          id: Number(p[0]),
-          proposer: p[1],
-          recipient: p[2],
-          amount: ethers.formatEther(p[3]),
-          title: p[4],
-          ipfsCid: p[5],
-          forVotes: parseFloat(ethers.formatEther(p[6])),
-          againstVotes: parseFloat(ethers.formatEther(p[7])),
-          startTime: Number(p[8]),
-          endTime: Number(p[9]),
-          executed: p[10],
-          state: Number(p[11]),
-        });
-      }
-      setProposals(list);
-    } catch (e) {
-      console.warn("Chưa tải được danh sách proposal on-chain:", e);
-    }
-  };
-
-  useEffect(() => {
-    if (window.ethereum) {
-      const provider = new ethers.BrowserProvider(window.ethereum);
-      provider.send("eth_accounts", []).then((accs) => {
-        if (accs.length > 0) {
-          setAccount(accs[0]);
-          refreshUserData(accs[0], provider);
-          loadProposals(provider);
-        }
-      });
-
-      const handleAccountsChanged = (accounts) => {
-        if (accounts.length > 0) {
-          const newAccount = accounts[0];
-          setAccount(newAccount);
-          const newProvider = new ethers.BrowserProvider(window.ethereum);
-          refreshUserData(newAccount, newProvider);
-          loadProposals(newProvider);
-        } else {
-          setAccount('');
-          setHasNFT(false);
-          setTokenBalance('0');
-          setBackendVerified(null);
-        }
-      };
-
-      const handleChainChanged = () => {
-        window.location.reload();
-      };
-
-      window.ethereum.on('accountsChanged', handleAccountsChanged);
-      window.ethereum.on('chainChanged', handleChainChanged);
-
-      return () => {
-        window.ethereum.removeListener('accountsChanged', handleAccountsChanged);
-        window.ethereum.removeListener('chainChanged', handleChainChanged);
-      };
     }
   }, []);
 
-  // Xử lý tạo đề xuất (Tiêu chí 1 & 3 & 4)
-  const handleCreateProposal = async (e) => {
-    e.preventDefault();
-    if (!account) return alert("Vui lòng kết nối ví trước!");
-    if (!hasNFT) return alert("RÀNG BUỘC (Tiêu chí 4): Bạn phải sở hữu Thẻ thành viên NFT để tạo đề xuất!");
+  const loadFromBackendFallback = useCallback(async () => {
+    try {
+      const resp = await fetch(`${BACKEND_URL}/api/proposals`);
+      if (!resp.ok) return;
+      const data = await resp.json();
+      setTreasuryBalance(Number(data.treasuryBalanceETH || 0).toFixed(3));
+      const supply = Number(data.totalTokenSupply || 10000);
+      const qPct = Number(data.quorumPercentage || contractsConfig.quorumPercentage || 20);
+      setTotalTokenSupply(supply);
+      setQuorumPercentage(qPct);
+      const fallbackQuorum = (supply * qPct) / 100;
+      const list = (data.proposals || []).map((p) => ({
+        id: Number(p.id),
+        proposer: p.proposer,
+        recipient: p.recipient,
+        amount: String(p.amount),
+        title: p.title,
+        ipfsCid: p.ipfsCid,
+        forVotes: Number(p.forVotes),
+        againstVotes: Number(p.againstVotes),
+        startTime: Number(p.startTime),
+        endTime: Number(p.endTime),
+        executed: Boolean(p.executed),
+        state: Number(p.state),
+        hasVoted: false,
+        snapshotBlock: p.snapshotBlock ?? null,
+        snapshotSupply: Number(p.snapshotSupply ?? supply),
+        requiredQuorum: Number(p.requiredQuorum ?? fallbackQuorum),
+        userSnapshotVotes: null,
+      }));
+      setProposals(list.reverse());
+    } catch {
+      // Backend offline while wallet disconnected — leave clean empty state
+    }
+  }, []);
 
+  const syncOnChainData = useCallback(
+    async (walletAddress, providerInstance) => {
+      if (!providerInstance) return;
+      try {
+        setRefreshing(true);
+        const network = await providerInstance.getNetwork();
+        const currentChainId = Number(network.chainId);
+        setChainId(currentChainId);
+
+        if (currentChainId !== EXPECTED_CHAIN_ID) {
+          setProposals([]);
+          setBackendVerified(null);
+          return;
+        }
+
+        const latestBlock = await providerInstance.getBlock('latest');
+        if (latestBlock && latestBlock.timestamp) {
+          setClockOffset(Number(latestBlock.timestamp) - Math.floor(Date.now() / 1000));
+        }
+
+        const tokenContract = new ethers.Contract(
+          contractsConfig.ClubGovToken,
+          ClubGovTokenAbi,
+          providerInstance
+        );
+        const nftContract = new ethers.Contract(
+          contractsConfig.ClubMembershipNFT,
+          ClubMembershipNFTAbi,
+          providerInstance
+        );
+        const daoContract = new ethers.Contract(
+          contractsConfig.ClubDAO,
+          ClubDAOAbi,
+          providerInstance
+        );
+
+        const [treasuryWei, supplyWei, quorumPctRaw, countRaw] = await Promise.all([
+          daoContract.getTreasuryBalance(),
+          tokenContract.totalSupply(),
+          daoContract.quorumPercentage(),
+          daoContract.proposalCount(),
+        ]);
+
+        const parsedSupply = parseFloat(ethers.formatEther(supplyWei));
+        const parsedQuorumPct = Number(quorumPctRaw);
+        setTreasuryBalance(parseFloat(ethers.formatEther(treasuryWei)).toFixed(3));
+        setTotalTokenSupply(parsedSupply);
+        setQuorumPercentage(parsedQuorumPct);
+
+        if (walletAddress) {
+          const [ethWei, tokWei, isMem] = await Promise.all([
+            providerInstance.getBalance(walletAddress),
+            tokenContract.balanceOf(walletAddress),
+            nftContract.isMember(walletAddress),
+          ]);
+          setEthBalance(parseFloat(ethers.formatEther(ethWei)).toFixed(4));
+          setTokenBalance(parseFloat(ethers.formatEther(tokWei)));
+          setHasNFT(Boolean(isMem));
+          verifyWithBackend(walletAddress);
+        }
+
+        const totalCount = Number(countRaw);
+        const list = [];
+        const fallbackQuorum = (parsedSupply * parsedQuorumPct) / 100;
+
+        for (let i = 1; i <= totalCount; i++) {
+          const p = await daoContract.getProposal(i);
+          let voted = false;
+          let snapshotBlock = null;
+          let snapshotSupply = parsedSupply;
+          let requiredQuorum = fallbackQuorum;
+          let userSnapshotVotes = null;
+
+          if (walletAddress) {
+            try {
+              voted = await daoContract.hasVoted(i, walletAddress);
+            } catch {
+              voted = false;
+            }
+          }
+
+          try {
+            const snap = await daoContract.getProposalSnapshot(i);
+            snapshotBlock = Number(snap[0]);
+            snapshotSupply = parseFloat(ethers.formatEther(snap[1]));
+            requiredQuorum = parseFloat(ethers.formatEther(snap[2]));
+
+            if (walletAddress && snapshotBlock !== null) {
+              try {
+                const pastVotes = await tokenContract.getPastVotes(walletAddress, snapshotBlock);
+                userSnapshotVotes = parseFloat(ethers.formatEther(pastVotes));
+              } catch {
+                userSnapshotVotes = null;
+              }
+            }
+          } catch {
+            // Fallback for older deployed contract bytecode without getProposalSnapshot
+          }
+
+          list.push({
+            id: Number(p[0]),
+            proposer: p[1],
+            recipient: p[2],
+            amount: ethers.formatEther(p[3]),
+            title: p[4],
+            ipfsCid: p[5],
+            forVotes: parseFloat(ethers.formatEther(p[6])),
+            againstVotes: parseFloat(ethers.formatEther(p[7])),
+            startTime: Number(p[8]),
+            endTime: Number(p[9]),
+            executed: Boolean(p[10]),
+            state: Number(p[11]),
+            hasVoted: Boolean(voted),
+            snapshotBlock,
+            snapshotSupply,
+            requiredQuorum,
+            userSnapshotVotes,
+          });
+        }
+
+        setProposals(list.reverse());
+      } catch (err) {
+        console.warn('Không thể đồng bộ dữ liệu on-chain:', err);
+      } finally {
+        setRefreshing(false);
+      }
+    },
+    [verifyWithBackend]
+  );
+
+  // Initial load & wallet event subscriptions
+  useEffect(() => {
+    if (!window.ethereum) {
+      loadFromBackendFallback();
+      return;
+    }
+
+    const provider = new ethers.BrowserProvider(window.ethereum);
+    provider
+      .send('eth_accounts', [])
+      .then((accs) => {
+        if (accs.length > 0) {
+          setAccount(accs[0]);
+          syncOnChainData(accs[0], provider);
+        } else {
+          loadFromBackendFallback();
+        }
+      })
+      .catch(() => {
+        loadFromBackendFallback();
+      });
+
+    const handleAccountsChanged = (accounts) => {
+      if (accounts.length > 0) {
+        const nextAcc = accounts[0];
+        setAccount(nextAcc);
+        const nextProvider = new ethers.BrowserProvider(window.ethereum);
+        syncOnChainData(nextAcc, nextProvider);
+      } else {
+        setAccount('');
+        setChainId(null);
+        setEthBalance('0');
+        setTokenBalance(0);
+        setHasNFT(false);
+        setBackendVerified(null);
+        loadFromBackendFallback();
+      }
+    };
+
+    const handleChainChanged = () => {
+      window.location.reload();
+    };
+
+    window.ethereum.on('accountsChanged', handleAccountsChanged);
+    window.ethereum.on('chainChanged', handleChainChanged);
+
+    return () => {
+      window.ethereum.removeListener('accountsChanged', handleAccountsChanged);
+      window.ethereum.removeListener('chainChanged', handleChainChanged);
+    };
+  }, [syncOnChainData, loadFromBackendFallback]);
+
+  // 1-second live countdown ticker + automatic refresh when an active proposal expires
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setNowSec(Math.floor(Date.now() / 1000));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    const chainNow = nowSec + clockOffset;
+    const justExpired = proposals.find(
+      (p) => p.state === 1 && p.endTime <= chainNow && !autoRefreshedIdsRef.current.has(p.id)
+    );
+    if (justExpired) {
+      autoRefreshedIdsRef.current.add(justExpired.id);
+      if (window.ethereum && account) {
+        syncOnChainData(account, new ethers.BrowserProvider(window.ethereum));
+      } else {
+        loadFromBackendFallback();
+      }
+    }
+  }, [nowSec, clockOffset, proposals, account, syncOnChainData, loadFromBackendFallback]);
+
+  // Close IPFS modal on Escape
+  useEffect(() => {
+    if (!ipfsModalOpen) return;
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        setIpfsModalOpen(false);
+        setSelectedIpfsData(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [ipfsModalOpen]);
+
+  const connectWallet = async () => {
+    if (!window.ethereum) {
+      setBanner({
+        text: 'Trình duyệt chưa cài đặt ví MetaMask. Vui lòng cài extension MetaMask để ký giao dịch.',
+        type: 'danger',
+      });
+      return;
+    }
     try {
       setLoading(true);
-      setMsg({ text: "1/2: Đang tải tài liệu lên IPFS...", type: "warning" });
-
-      let ipfsCid = "QmDefaultProposal" + Date.now();
-      try {
-        const resp = await fetch(`${BACKEND_URL}/api/ipfs/upload-proposal`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            title: formTitle,
-            description: formDescription,
-            financialDetails: { amountETH: formAmount, recipient: formRecipient },
-            governanceCategory: "Đầu tư thiết bị & Hoạt động Lab",
-          }),
-        });
-        if (resp.ok) {
-          const data = await resp.json();
-          ipfsCid = data.cid;
-        }
-      } catch (err) {
-        console.warn("Backend IPFS offline, sử dụng mock CID:", err);
-      }
-
-      setMsg({ text: "2/2: Ký xác nhận giao dịch propose() trên MetaMask...", type: "warning" });
       const provider = new ethers.BrowserProvider(window.ethereum);
-      const signer = await provider.getSigner();
-      const daoContract = new ethers.Contract(contractsConfig.ClubDAO, ClubDAOAbi, signer);
-
-      const tx = await daoContract.propose(
-        formRecipient,
-        ethers.parseEther(formAmount),
-        formTitle,
-        ipfsCid
-      );
-      await tx.wait();
-
-      setMsg({ text: "Tạo đề xuất thành công! CID: " + ipfsCid, type: "success" });
-      setFormTitle('');
-      setFormRecipient('');
-      setFormAmount('');
-      setFormDescription('');
-      setActiveTab('board');
-      await loadProposals(provider);
+      const accounts = await provider.send('eth_requestAccounts', []);
+      const currentAccount = accounts[0];
+      setAccount(currentAccount);
+      await syncOnChainData(currentAccount, provider);
+      setBanner({ text: 'Đã kết nối ví MetaMask thành công.', type: 'success' });
     } catch (err) {
-      console.error(err);
-      setMsg({ text: "Lỗi tạo đề xuất: " + (err.reason || err.message), type: "danger" });
+      setBanner({ text: `Không thể kết nối ví: ${err.message}`, type: 'danger' });
     } finally {
       setLoading(false);
     }
   };
 
-  // Xử lý bỏ phiếu (Weighted voting)
-  const handleVote = async (proposalId, support) => {
-    if (!account) return alert("Vui lòng kết nối ví!");
+  const switchToLocalNetwork = async () => {
+    if (!window.ethereum) return;
+    try {
+      await window.ethereum.request({
+        method: 'wallet_switchEthereumChain',
+        params: [{ chainId: EXPECTED_CHAIN_HEX }],
+      });
+    } catch (switchErr) {
+      if (switchErr.code === 4902) {
+        try {
+          await window.ethereum.request({
+            method: 'wallet_addEthereumChain',
+            params: [
+              {
+                chainId: EXPECTED_CHAIN_HEX,
+                chainName: 'Hardhat Local',
+                rpcUrls: ['http://127.0.0.1:8545'],
+                nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 },
+              },
+            ],
+          });
+        } catch (addErr) {
+          setBanner({ text: `Không thể thêm mạng Hardhat Local: ${addErr.message}`, type: 'danger' });
+        }
+      } else {
+        setBanner({ text: `Không thể chuyển mạng: ${switchErr.message}`, type: 'danger' });
+      }
+    }
+  };
+
+  const handleManualRefresh = async () => {
+    autoRefreshedIdsRef.current.clear();
+    if (window.ethereum && account) {
+      await syncOnChainData(account, new ethers.BrowserProvider(window.ethereum));
+    } else {
+      await loadFromBackendFallback();
+    }
+    setBanner({ text: 'Đã đồng bộ trạng thái mới nhất từ Blockchain.', type: 'success' });
+  };
+
+  const validateProposalForm = () => {
+    const errors = {};
+    const title = formTitle.trim();
+    const recipient = formRecipient.trim();
+    const description = formDescription.trim();
+    const amountNum = Number(formAmount);
+    const treasuryNum = Number(treasuryBalance);
+
+    if (!title) {
+      errors.title = 'Nhập tiêu đề đề xuất.';
+    }
+    if (!recipient || !ethers.isAddress(recipient)) {
+      errors.recipient = 'Nhập địa chỉ ví Ethereum hợp lệ (bắt đầu bằng 0x, đủ 42 ký tự).';
+    }
+    if (!formAmount || !Number.isFinite(amountNum) || amountNum <= 0) {
+      errors.amount = 'Nhập số lượng ETH lớn hơn 0.';
+    } else if (treasuryNum > 0 && amountNum > treasuryNum) {
+      errors.amount = `Số tiền vượt quá số dư quỹ Treasury hiện tại (${treasuryBalance} ETH).`;
+    }
+    if (!description) {
+      errors.description = 'Nhập nội dung kế hoạch và mục đích giải ngân để lưu lên IPFS.';
+    }
+    return errors;
+  };
+
+  const handleCreateProposal = async (e) => {
+    e.preventDefault();
+    setFormStatus('');
+
+    if (!account) {
+      setBanner({ text: 'Vui lòng kết nối ví MetaMask trước khi tạo đề xuất.', type: 'warning' });
+      return;
+    }
+    if (isWrongNetwork) {
+      setBanner({ text: 'Ví đang ở sai mạng. Hãy chuyển sang Hardhat Local (31337).', type: 'danger' });
+      return;
+    }
+    if (!hasNFT) {
+      setBanner({
+        text: 'Ví hiện tại không sở hữu Thẻ thành viên NFT nên không có quyền tạo đề xuất.',
+        type: 'danger',
+      });
+      return;
+    }
+
+    const errors = validateProposalForm();
+    setFormErrors(errors);
+    if (Object.keys(errors).length > 0) {
+      setFormStatus(`Có ${Object.keys(errors).length} trường cần kiểm tra lại trước khi gửi.`);
+      return;
+    }
+
     try {
       setLoading(true);
-      setMsg({ text: "Đang ký biểu quyết trên MetaMask...", type: "warning" });
+      setFormStatus('Bước 1/2: Đang tải hồ sơ đề xuất lên IPFS...');
+
+      const resp = await fetch(`${BACKEND_URL}/api/ipfs/upload-proposal`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: formTitle.trim(),
+          description: formDescription.trim(),
+          financialDetails: {
+            amountETH: formAmount.trim(),
+            recipient: formRecipient.trim(),
+          },
+          governanceCategory: 'Đầu tư thiết bị và hoạt động câu lạc bộ',
+        }),
+      });
+
+      if (!resp.ok) {
+        const errPayload = await resp.json().catch(() => ({}));
+        throw new Error(
+          errPayload.detail || 'Dịch vụ IPFS Backend không phản hồi. Hãy kiểm tra Backend cổng 8000.'
+        );
+      }
+
+      const ipfsPayload = await resp.json();
+      if (!ipfsPayload.cid) {
+        throw new Error('Không nhận được mã CID từ dịch vụ IPFS.');
+      }
+      const ipfsCid = ipfsPayload.cid;
+
+      setFormStatus('Bước 2/2: Chờ xác nhận giao dịch propose() trên MetaMask...');
+      const provider = new ethers.BrowserProvider(window.ethereum);
+      const signer = await provider.getSigner();
+      const daoContract = new ethers.Contract(contractsConfig.ClubDAO, ClubDAOAbi, signer);
+
+      const tx = await daoContract.propose(
+        formRecipient.trim(),
+        ethers.parseEther(formAmount.trim()),
+        formTitle.trim(),
+        ipfsCid
+      );
+      await tx.wait();
+
+      setFormTitle('');
+      setFormRecipient('');
+      setFormAmount('');
+      setFormDescription('');
+      setFormErrors({});
+      setFormStatus('');
+      setActiveTab('board');
+      setBanner({
+        text: `Đã tạo đề xuất thành công trên Blockchain. Mã IPFS CID: ${ipfsCid}`,
+        type: 'success',
+      });
+      await syncOnChainData(account, provider);
+    } catch (err) {
+      const reason = err.reason || err.shortMessage || err.message;
+      setFormStatus(`Gửi đề xuất thất bại: ${reason}`);
+      setBanner({ text: `Lỗi tạo đề xuất: ${reason}`, type: 'danger' });
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleVote = async (proposalId, support) => {
+    if (!account) {
+      setBanner({ text: 'Vui lòng kết nối ví MetaMask để biểu quyết.', type: 'warning' });
+      return;
+    }
+    if (isWrongNetwork) {
+      setBanner({ text: 'Hãy chuyển ví sang mạng Hardhat Local (31337).', type: 'danger' });
+      return;
+    }
+
+    try {
+      setLoading(true);
+      setBanner({ text: 'Đang chờ xác nhận giao dịch biểu quyết trên MetaMask...', type: 'warning' });
 
       const provider = new ethers.BrowserProvider(window.ethereum);
       const signer = await provider.getSigner();
@@ -242,22 +619,35 @@ export default function App() {
       const tx = await daoContract.vote(proposalId, support);
       await tx.wait();
 
-      setMsg({ text: `Bỏ phiếu ${support === 1 ? 'TÁN THÀNH' : 'PHẢN ĐỐI'} thành công!`, type: "success" });
-      await loadProposals(provider);
-      await refreshUserData(account, provider);
+      setBanner({
+        text: `Đã ghi nhận phiếu ${support === 1 ? 'Tán thành' : 'Phản đối'} cho đề xuất #${proposalId}.`,
+        type: 'success',
+      });
+      await syncOnChainData(account, provider);
     } catch (err) {
-      console.error(err);
-      setMsg({ text: "Lỗi biểu quyết: " + (err.reason || err.message), type: "danger" });
+      const reason = err.reason || err.shortMessage || err.message;
+      setBanner({ text: `Lỗi biểu quyết: ${reason}`, type: 'danger' });
     } finally {
       setLoading(false);
     }
   };
 
-  // Xử lý Execute (Code is Law)
   const handleExecute = async (proposalId) => {
+    if (!account) {
+      setBanner({ text: 'Vui lòng kết nối ví MetaMask để kích hoạt giải ngân.', type: 'warning' });
+      return;
+    }
+    if (isWrongNetwork) {
+      setBanner({ text: 'Hãy chuyển ví sang mạng Hardhat Local (31337).', type: 'danger' });
+      return;
+    }
+
     try {
       setLoading(true);
-      setMsg({ text: "Đang kích hoạt tự động giải ngân quỹ (execute)...", type: "warning" });
+      setBanner({
+        text: `Đang chờ xác nhận giao dịch giải ngân đề xuất #${proposalId}...`,
+        type: 'warning',
+      });
 
       const provider = new ethers.BrowserProvider(window.ethereum);
       const signer = await provider.getSigner();
@@ -266,574 +656,943 @@ export default function App() {
       const tx = await daoContract.execute(proposalId);
       await tx.wait();
 
-      setMsg({ text: `Đề xuất #${proposalId} đã được thực thi và giải ngân thành công!`, type: "success" });
-      await loadProposals(provider);
-      await refreshUserData(account, provider);
+      setBanner({
+        text: `Đề xuất #${proposalId} đã được thực thi và giải ngân tự động từ Treasury.`,
+        type: 'success',
+      });
+      await syncOnChainData(account, provider);
     } catch (err) {
-      console.error(err);
-      setMsg({ text: "Lỗi thực thi: " + (err.reason || err.message), type: "danger" });
+      const reason = err.reason || err.shortMessage || err.message;
+      setBanner({ text: `Lỗi thực thi giải ngân: ${reason}`, type: 'danger' });
     } finally {
       setLoading(false);
     }
   };
 
-  // Tiện ích tua nhanh thời gian Blockchain
   const handleAdvanceTime = async () => {
     try {
       setLoading(true);
-      setMsg({ text: "Đang tua nhanh thời gian blockchain (+5 phút)...", type: "warning" });
+      setBanner({ text: 'Đang tua nhanh thời gian khối thêm 5 phút...', type: 'warning' });
       const resp = await fetch(`${BACKEND_URL}/api/time/advance`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ seconds: 320 })
+        body: JSON.stringify({ seconds: 320 }),
       });
-      if (resp.ok) {
-        setMsg({ text: "Đã qua hạn biểu quyết! Đề xuất đủ Quorum đã sẵn sàng giải ngân.", type: "success" });
-        if (window.ethereum) {
-          const provider = new ethers.BrowserProvider(window.ethereum);
-          await loadProposals(provider);
-        }
-      } else {
-        throw new Error("Lỗi khi gọi backend API");
+
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(data.detail || 'Backend không thể tua thời gian Hardhat Node.');
       }
-    } catch (e) {
-      setMsg({ text: "Lỗi tua thời gian: " + e.message, type: "danger" });
+
+      autoRefreshedIdsRef.current.clear();
+      if (window.ethereum && account) {
+        await syncOnChainData(account, new ethers.BrowserProvider(window.ethereum));
+      } else {
+        await loadFromBackendFallback();
+      }
+      setBanner({
+        text: 'Đã tua qua hạn biểu quyết (+320 giây). Các đề xuất đạt Quorum đã sẵn sàng giải ngân.',
+        type: 'success',
+      });
+    } catch (err) {
+      setBanner({ text: `Lỗi tua thời gian: ${err.message}`, type: 'danger' });
     } finally {
       setLoading(false);
     }
   };
 
-  // Tiện ích kích hoạt bot tự động giải ngân Web3.py
   const handleTriggerBot = async () => {
     try {
       setLoading(true);
-      setMsg({ text: "Bot Web3.py đang quét các đề xuất đạt Quorum...", type: "warning" });
+      setBanner({
+        text: 'Bot Web3.py đang quét các đề xuất đã hết hạn và đạt Quorum...',
+        type: 'warning',
+      });
+
       const resp = await fetch(`${BACKEND_URL}/api/bot/auto-execute`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ execute_now: true })
+        body: JSON.stringify({ execute_now: true }),
       });
-      if (resp.ok) {
-        const data = await resp.json();
-        setMsg({ text: `Bot Web3.py đã kích hoạt giải ngân cho các đề xuất đủ điều kiện!`, type: "success" });
-        if (window.ethereum) {
-          const provider = new ethers.BrowserProvider(window.ethereum);
-          await loadProposals(provider);
-          await refreshUserData(account, provider);
-        }
+
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(data.detail || 'Lỗi khi gọi API Bot Web3.py.');
       }
-    } catch (e) {
-      setMsg({ text: "Lỗi Bot: " + e.message, type: "danger" });
+
+      const results = data.executedResults || [];
+      const succeeded = results.filter((item) => item.txHash);
+      const failed = results.filter((item) => item.error);
+
+      if (succeeded.length > 0) {
+        const ids = succeeded.map((item) => `#${item.proposalId}`).join(', ');
+        setBanner({
+          text: `Bot Web3.py đã tự động giải ngân ${succeeded.length} đề xuất (${ids}).`,
+          type: 'success',
+        });
+      } else if (failed.length > 0) {
+        setBanner({
+          text: `Bot không thể thực thi đề xuất #${failed[0].proposalId}: ${failed[0].error}`,
+          type: 'danger',
+        });
+      } else {
+        setBanner({
+          text: 'Chưa có đề xuất nào hết hạn và đạt đủ điều kiện Quorum để giải ngân.',
+          type: 'warning',
+        });
+      }
+
+      if (window.ethereum && account) {
+        await syncOnChainData(account, new ethers.BrowserProvider(window.ethereum));
+      } else {
+        await loadFromBackendFallback();
+      }
+    } catch (err) {
+      setBanner({ text: `Lỗi Bot tự động giải ngân: ${err.message}`, type: 'danger' });
     } finally {
       setLoading(false);
     }
   };
 
-  // Xem nội dung chi tiết từ IPFS
   const fetchIpfsDetail = async (cid) => {
+    setIpfsModalOpen(true);
     setLoadingIpfs(true);
+    setSelectedIpfsData({ cid, content: '' });
+
     try {
-      const resp = await fetch(`${BACKEND_URL}/api/ipfs/${cid}`);
+      const resp = await fetch(`${BACKEND_URL}/api/ipfs/${encodeURIComponent(cid)}`);
       if (resp.ok) {
         const data = await resp.json();
         setSelectedIpfsData(data);
       } else {
         setSelectedIpfsData({
-          cid: cid,
-          content: `# Tài liệu IPFS [${cid}]\n- Đã được lưu trữ phi tập trung.`
+          cid,
+          content: `Không tải được nội dung từ Backend cho CID ${cid}. Hãy kiểm tra dịch vụ Backend cổng 8000.`,
         });
       }
     } catch {
       setSelectedIpfsData({
-        cid: cid,
-        content: `Mã CID: ${cid}\nTài liệu quản trị lưu trữ phi tập trung (IPFS Gateway)`
+        cid,
+        content: `Không thể kết nối Backend IPFS tại ${BACKEND_URL}. Mã CID ghi nhận on-chain: ${cid}`,
       });
     } finally {
       setLoadingIpfs(false);
     }
   };
 
+  const closeIpfsModal = () => {
+    setIpfsModalOpen(false);
+    setSelectedIpfsData(null);
+  };
+
+  const chainNow = nowSec + clockOffset;
+
   return (
-    <div className="app-container">
-      {/* NAVBAR */}
-      <header className="navbar">
-        <div className="brand-section">
-          <div className="logo-badge">DAO</div>
-          <div>
-            <h1 className="brand-title">UIT Governance Portal</h1>
-            <p className="brand-sub">Hệ Thống Quản Trị Phi Tập Trung & Ngân Quỹ Sinh Viên (IS355.R11)</p>
-          </div>
-        </div>
+    <div className="page-shell">
+      {/* FIXED TOP HEADER */}
+      <header className="site-header">
+        <div className="wrap header-inner">
+          <a className="skip-link" href="#main-content">
+            Chuyển đến nội dung chính
+          </a>
 
-        <div className="wallet-section">
-          {account ? (
-            <>
-              {hasNFT && (
-                <div className="member-badge" title="Ví có NFT Thẻ Thành Viên (được quyền Propose)">
-                  ★ Hội viên NFT
-                </div>
-              )}
-
-              {backendVerified && (
-                <div className="verified-pill">
-                  ✓ Web3.py Verified
-                </div>
-              )}
-
-              <div className="wallet-info">
-                <span>{account.slice(0, 6)}...{account.slice(-4)}</span>
-                <span className="token-balance-tag">{tokenBalance} CGT</span>
-                <span className="eth-balance-tag">{ethBalance} ETH</span>
-              </div>
-            </>
-          ) : (
-            <button className="btn-connect" onClick={connectWallet} disabled={loading}>
-              Kết nối ví MetaMask
+          <div className="brand-group">
+            <button
+              type="button"
+              className="wordmark"
+              onClick={() => setActiveTab('board')}
+            >
+              UIT DAO
+              <span className="wordmark-tag">IS355</span>
             </button>
-          )}
+
+            <nav className="primary-nav" aria-label="Điều hướng chính">
+              {NAV_ITEMS.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  className="nav-tab"
+                  aria-current={activeTab === item.id ? 'page' : undefined}
+                  onClick={() => setActiveTab(item.id)}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </nav>
+          </div>
+
+          <div className="wallet-bar">
+            {account ? (
+              <>
+                {hasNFT && <span className="role-tag role-tag--member">Hội viên NFT</span>}
+                {backendVerified && (
+                  <span className="role-tag role-tag--verified">Web3.py</span>
+                )}
+                <div className="wallet-chip" title={account}>
+                  <span>{shortAddress(account)}</span>
+                  <span className="wallet-divider" aria-hidden="true" />
+                  <span className="wallet-balance">{formatNumber(tokenBalance, 0)} CGT</span>
+                  <span className="wallet-divider" aria-hidden="true" />
+                  <span>{ethBalance} ETH</span>
+                </div>
+              </>
+            ) : (
+              <button
+                type="button"
+                className="btn btn--primary"
+                onClick={connectWallet}
+                disabled={loading}
+              >
+                Kết nối MetaMask
+              </button>
+            )}
+          </div>
         </div>
       </header>
 
-      {/* THÔNG BÁO ALERT */}
-      {msg.text && (
-        <div style={{
-          padding: '12px 16px',
-          borderRadius: '8px',
-          marginBottom: '20px',
-          fontSize: '0.88rem',
-          fontWeight: '500',
-          background: msg.type === 'success' ? 'var(--success-bg)' : msg.type === 'warning' ? 'var(--warning-bg)' : 'var(--danger-bg)',
-          border: `1px solid ${msg.type === 'success' ? 'var(--success-border)' : msg.type === 'warning' ? 'var(--warning-border)' : 'var(--danger-border)'}`,
-          color: msg.type === 'success' ? 'var(--success)' : msg.type === 'warning' ? 'var(--warning)' : 'var(--danger)',
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center'
-        }}>
-          <span>{msg.text}</span>
-          <button style={{ background: 'none', border: 'none', color: 'inherit', cursor: 'pointer', fontSize: '1rem' }} onClick={() => setMsg({ text: '', type: '' })}>✕</button>
+      {/* MOBILE / TABLET SECONDARY NAV */}
+      <nav className="mobile-nav" aria-label="Điều hướng di động">
+        <div className="wrap mobile-nav-inner">
+          {NAV_ITEMS.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              className="nav-tab"
+              aria-current={activeTab === item.id ? 'page' : undefined}
+              onClick={() => setActiveTab(item.id)}
+            >
+              {item.label}
+            </button>
+          ))}
         </div>
-      )}
-
-      {/* STATS OVERVIEW */}
-      <section className="stats-grid">
-        <div className="stat-card">
-          <div className="stat-header">
-            <span className="stat-label">Quỹ Treasury</span>
-            <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>On-chain</span>
-          </div>
-          <div className="stat-value" style={{ color: 'var(--purple)' }}>{treasuryBalance} ETH</div>
-          <div className="stat-desc">Smart Contract tự động giải ngân</div>
-        </div>
-
-        <div className="stat-card">
-          <div className="stat-header">
-            <span className="stat-label">Tổng Đề Xuất</span>
-            <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Công khai</span>
-          </div>
-          <div className="stat-value">{proposals.length}</div>
-          <div className="stat-desc">Đã tạo trên mạng Blockchain</div>
-        </div>
-
-        <div className="stat-card">
-          <div className="stat-header">
-            <span className="stat-label">Ngưỡng Quorum</span>
-            <span style={{ fontSize: '0.75rem', color: 'var(--primary)' }}>Tiêu chí 1</span>
-          </div>
-          <div className="stat-value" style={{ color: 'var(--primary)' }}>{contractsConfig.quorumPercentage}%</div>
-          <div className="stat-desc">Tối thiểu 2,000 / 10,000 CGT tham gia</div>
-        </div>
-
-        <div className="stat-card">
-          <div className="stat-header">
-            <span className="stat-label">Sức Nặng Biểu Quyết</span>
-            <span style={{ fontSize: '0.75rem', color: 'var(--success)' }}>ERC-20</span>
-          </div>
-          <div className="stat-value" style={{ color: 'var(--success)' }}>{tokenBalance}</div>
-          <div className="stat-desc">1 CGT Token = 1 Phiếu biểu quyết</div>
-        </div>
-      </section>
-
-      {/* DEMO ACTION TOOLBAR */}
-      <div className="demo-toolbar">
-        <div className="toolbar-actions">
-          <span style={{ fontSize: '0.82rem', fontWeight: '700', color: 'var(--text-primary)' }}>
-            🛠️ Bảng điều khiển Demo:
-          </span>
-          <button
-            className="btn-secondary"
-            onClick={handleAdvanceTime}
-            title="Tua qua 5 phút biểu quyết để kiểm thử hàm execute() ngay lập tức"
-          >
-            ⏩ Tua nhanh thời gian (+5 phút)
-          </button>
-          <button
-            className="btn-secondary"
-            onClick={handleTriggerBot}
-            title="Kích hoạt bot Web3.py tự động giải ngân các đề xuất hợp lệ"
-          >
-            🤖 Bot Web3.py Auto-Execute
-          </button>
-        </div>
-
-        <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>
-          Network: Local Hardhat (ChainId: 31337)
-        </div>
-      </div>
-
-      {/* NAVIGATION TABS */}
-      <nav className="nav-tabs">
-        <button
-          className={`tab-btn ${activeTab === 'board' ? 'active' : ''}`}
-          onClick={() => setActiveTab('board')}
-        >
-          Bảng Đề Xuất (Proposal Board)
-        </button>
-        <button
-          className={`tab-btn ${activeTab === 'propose' ? 'active' : ''}`}
-          onClick={() => setActiveTab('propose')}
-        >
-          Tạo Đề Xuất (Propose)
-        </button>
-        <button
-          className={`tab-btn ${activeTab === 'ipfs' ? 'active' : ''}`}
-          onClick={() => setActiveTab('ipfs')}
-        >
-          Tài Liệu IPFS (Off-chain)
-        </button>
-        <button
-          className={`tab-btn ${activeTab === 'paper' ? 'active' : ''}`}
-          onClick={() => setActiveTab('paper')}
-        >
-          Cơ Sở Lý Thuyết (Paper Review)
-        </button>
       </nav>
 
-      {/* TAB 1: PROPOSAL BOARD */}
-      {activeTab === 'board' && (
-        <section>
-          <div className="section-header">
-            <h2>Danh Sách Đề Xuất Biểu Quyết</h2>
-            <button className="btn-primary" onClick={() => setActiveTab('propose')}>
-              + Tạo đề xuất mới
-            </button>
-          </div>
+      {/* MAIN CONTENT */}
+      <main id="main-content" className="main-content">
+        <div className="wrap">
+          {/* MASTHEAD */}
+          <section className="masthead" aria-labelledby="page-heading">
+            <div className="masthead-top">
+              <div className="masthead-copy">
+                <p className="eyebrow">
+                  <span>Câu lạc bộ Sinh viên UIT</span>
+                  <span className="eyebrow-sep" aria-hidden="true">
+                    /
+                  </span>
+                  <span
+                    className={`network-pill ${isWrongNetwork ? 'network-pill--warn' : ''}`}
+                  >
+                    {isWrongNetwork
+                      ? `Sai mạng: Chain ${chainId} (yêu cầu ${EXPECTED_CHAIN_ID})`
+                      : `Hardhat Local · Chain ${chainId || EXPECTED_CHAIN_ID}`}
+                  </span>
+                </p>
+                <h1 id="page-heading" className="page-title">
+                  Quản trị ngân quỹ phi tập trung
+                </h1>
+                <p className="page-lead">
+                  Ngân quỹ nằm trên hợp đồng thông minh, biểu quyết chốt theo snapshot block và tự
+                  động giải ngân khi đạt Quorum.
+                </p>
+              </div>
 
-          {proposals.length === 0 ? (
-            <div style={{ textAlign: 'center', padding: '60px 20px', background: 'var(--bg-surface)', border: '1px solid var(--border-light)', borderRadius: 'var(--radius-lg)', color: 'var(--text-muted)' }}>
-              Chưa có đề xuất nào được tạo. Hãy kết nối ví có Membership NFT để tạo đề xuất đầu tiên!
+              <div className="masthead-controls" aria-label="Công cụ kiểm thử và đồng bộ">
+                <button
+                  type="button"
+                  className="btn btn--secondary btn--compact"
+                  onClick={handleManualRefresh}
+                  disabled={loading || refreshing}
+                >
+                  {refreshing ? 'Đang đồng bộ...' : 'Làm mới dữ liệu'}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn--secondary btn--compact"
+                  onClick={handleAdvanceTime}
+                  disabled={loading}
+                >
+                  Tua nhanh 5 phút
+                </button>
+                <button
+                  type="button"
+                  className="btn btn--secondary btn--compact"
+                  onClick={handleTriggerBot}
+                  disabled={loading}
+                >
+                  Chạy bot giải ngân
+                </button>
+              </div>
             </div>
-          ) : (
-            proposals.map((prop) => {
-              const totalVotes = prop.forVotes + prop.againstVotes;
-              const forPercent = totalVotes > 0 ? (prop.forVotes / totalVotes) * 100 : 0;
-              const againstPercent = totalVotes > 0 ? (prop.againstVotes / totalVotes) * 100 : 0;
-              const stateName = STATE_NAMES[prop.state] || 'Active';
 
-              return (
-                <div key={prop.id} className="proposal-card">
-                  <div className="proposal-top">
-                    <div>
-                      <h3 className="proposal-title">#{prop.id}: {prop.title}</h3>
-                      <div className="proposal-meta">
-                        <span>Giải ngân: <strong style={{ color: 'var(--purple)', fontWeight: '700' }}>{prop.amount} ETH</strong></span>
-                        <span>Người nhận: <code>{prop.recipient.slice(0, 8)}...{prop.recipient.slice(-6)}</code></span>
-                      </div>
+            {/* WRONG NETWORK WARNING */}
+            {isWrongNetwork && (
+              <div className="banner banner--danger" role="alert">
+                <p className="banner-text">
+                  MetaMask đang kết nối Chain ID {chainId}. Vui lòng chuyển sang Hardhat Local
+                  (Chain ID {EXPECTED_CHAIN_ID}) để tương tác với hợp đồng DAO.
+                </p>
+                <div className="banner-actions">
+                  <button
+                    type="button"
+                    className="btn btn--primary btn--compact"
+                    onClick={switchToLocalNetwork}
+                  >
+                    Chuyển mạng 31337
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* FEEDBACK BANNER */}
+            {banner.text && (
+              <div className={`banner banner--${banner.type || 'info'}`} role="status">
+                <p className="banner-text">{banner.text}</p>
+                <div className="banner-actions">
+                  <button
+                    type="button"
+                    className="btn btn--secondary btn--compact"
+                    onClick={() => setBanner({ text: '', type: '' })}
+                  >
+                    Đóng
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* 4-COLUMN LEDGER METRICS STRIP */}
+            <div className="metrics-strip" aria-label="Tổng quan ngân quỹ và quản trị">
+              <div className="metric-cell">
+                <span className="metric-label">Ngân quỹ Treasury</span>
+                <div className="metric-value metric-value--accent">{treasuryBalance} ETH</div>
+                <span className="metric-note">Tự động giải ngân on-chain</span>
+              </div>
+
+              <div className="metric-cell">
+                <span className="metric-label">Tổng đề xuất</span>
+                <div className="metric-value">{proposals.length}</div>
+                <span className="metric-note">{activeProposalCount} đề xuất đang mở biểu quyết</span>
+              </div>
+
+              <div className="metric-cell">
+                <span className="metric-label">Ngưỡng Quorum</span>
+                <div className="metric-value">{quorumPercentage}%</div>
+                <span className="metric-note num">
+                  Tối thiểu {formatNumber(defaultRequiredQuorum, 0)} /{' '}
+                  {formatNumber(totalTokenSupply, 0)} CGT
+                </span>
+              </div>
+
+              <div className="metric-cell">
+                <span className="metric-label">Quyền biểu quyết của bạn</span>
+                <div className="metric-value">{formatNumber(tokenBalance, 0)} CGT</div>
+                <span className="metric-note num">
+                  {account
+                    ? `${votingSharePct}% tổng cung · ${
+                        hasNFT ? 'Có quyền đề xuất' : 'Chỉ biểu quyết'
+                      }`
+                    : 'Kết nối ví để xem số dư'}
+                </span>
+              </div>
+            </div>
+          </section>
+
+          {/* TAB 1: PROPOSAL BOARD */}
+          {activeTab === 'board' && (
+            <section aria-labelledby="board-heading">
+              <div className="section-head">
+                <div>
+                  <h2 id="board-heading" className="section-title">
+                    Danh sách đề xuất biểu quyết
+                  </h2>
+                  <p className="section-sub">
+                    Sức nặng phiếu bầu và Quorum được cố định tại snapshot block lúc tạo đề xuất.
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  className={account ? 'btn btn--primary' : 'btn btn--ink'}
+                  onClick={() => setActiveTab('propose')}
+                >
+                  Tạo đề xuất mới
+                </button>
+              </div>
+
+              {proposals.length === 0 ? (
+                <div className="empty-state">
+                  <h3>Chưa có đề xuất nào trên hệ thống</h3>
+                  <p>
+                    Kết nối ví sở hữu Thẻ thành viên NFT để khởi tạo đề xuất giải ngân đầu tiên
+                    cho câu lạc bộ, hoặc xem quy chế quản trị trên IPFS.
+                  </p>
+                  <button
+                    type="button"
+                    className="btn btn--secondary"
+                    onClick={() => setActiveTab(account ? 'propose' : 'ipfs')}
+                  >
+                    {account ? 'Đi tới biểu mẫu tạo đề xuất' : 'Xem tài liệu quản trị IPFS'}
+                  </button>
+                </div>
+              ) : (
+                <div className="proposal-list">
+                  {proposals.map((prop) => {
+                    const totalVotes = prop.forVotes + prop.againstVotes;
+                    const forPercent = totalVotes > 0 ? (prop.forVotes / totalVotes) * 100 : 0;
+                    const againstPercent =
+                      totalVotes > 0 ? (prop.againstVotes / totalVotes) * 100 : 0;
+                    const stateInfo = STATE_META[prop.state] || STATE_META[1];
+                    const quorumTarget = prop.requiredQuorum || defaultRequiredQuorum;
+                    const quorumMet = totalVotes > 0 && totalVotes >= quorumTarget;
+                    const secondsLeft = prop.endTime - chainNow;
+                    const effectiveVotes =
+                      prop.userSnapshotVotes !== null ? prop.userSnapshotVotes : tokenBalance;
+                    const canCastVote =
+                      Boolean(account) &&
+                      !isWrongNetwork &&
+                      prop.state === 1 &&
+                      secondsLeft > 0 &&
+                      !prop.hasVoted &&
+                      effectiveVotes > 0;
+
+                    return (
+                      <article key={prop.id} className="proposal-card">
+                        <div className="proposal-head">
+                          <div className="proposal-heading-group">
+                            <span className="proposal-id">
+                              Đề xuất #{String(prop.id).padStart(2, '0')}
+                            </span>
+                            <h3 className="proposal-title">{prop.title}</h3>
+                          </div>
+
+                          <span className={`status-badge status-badge--${stateInfo.slug}`}>
+                            {stateInfo.label}
+                          </span>
+                        </div>
+
+                        <div className="proposal-meta-grid">
+                          <div className="meta-item">
+                            <span className="meta-label">Khoản giải ngân</span>
+                            <span className="meta-value num">{prop.amount} ETH</span>
+                          </div>
+
+                          <div className="meta-item">
+                            <span className="meta-label">Ví thụ hưởng</span>
+                            <span className="meta-value mono">
+                              {shortAddress(prop.recipient)}
+                              <button
+                                type="button"
+                                className="copy-inline"
+                                onClick={() => copyText(prop.recipient, `rec-${prop.id}`)}
+                              >
+                                {copiedKey === `rec-${prop.id}` ? 'Đã sao chép' : 'Sao chép'}
+                              </button>
+                            </span>
+                          </div>
+
+                          <div className="meta-item">
+                            <span className="meta-label">Chốt sổ Snapshot</span>
+                            <span className="meta-value mono">
+                              {prop.snapshotBlock !== null
+                                ? `Block #${prop.snapshotBlock}`
+                                : 'Đang đồng bộ'}
+                            </span>
+                          </div>
+
+                          <div className="meta-item">
+                            <span className="meta-label">Thời hạn biểu quyết</span>
+                            <span className="meta-value num">
+                              {prop.executed
+                                ? 'Đã hoàn tất'
+                                : prop.state === 1
+                                  ? formatCountdown(secondsLeft)
+                                  : 'Đã đóng biểu quyết'}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="vote-ledger">
+                          <div className="vote-numbers num">
+                            <span className="vote-for-text">
+                              Tán thành: {formatNumber(prop.forVotes, 2)} CGT ({forPercent.toFixed(1)}
+                              %)
+                            </span>
+                            <span className="vote-against-text">
+                              Phản đối: {formatNumber(prop.againstVotes, 2)} CGT (
+                              {againstPercent.toFixed(1)}%)
+                            </span>
+                          </div>
+
+                          <div
+                            className="progress-track"
+                            role="progressbar"
+                            aria-label={`Tỷ lệ tán thành đề xuất ${prop.id}`}
+                            aria-valuenow={Math.round(forPercent)}
+                            aria-valuemin={0}
+                            aria-valuemax={100}
+                          >
+                            <div
+                              className="progress-for"
+                              style={{ width: `${forPercent}%` }}
+                            />
+                            <div
+                              className="progress-against"
+                              style={{ width: `${againstPercent}%` }}
+                            />
+                          </div>
+
+                          <div className="quorum-row num">
+                            <span>
+                              Tổng phiếu tham gia:{' '}
+                              <strong>{formatNumber(totalVotes, 2)} CGT</strong>
+                            </span>
+                            <span
+                              className={
+                                quorumMet ? 'quorum-status--met' : 'quorum-status--pending'
+                              }
+                            >
+                              Quorum yêu cầu: {formatNumber(quorumTarget, 0)} CGT (
+                              {quorumPercentage}%) · {quorumMet ? 'Đạt Quorum' : 'Chưa đạt Quorum'}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="proposal-footer">
+                          <button
+                            type="button"
+                            className="text-link mono"
+                            onClick={() => fetchIpfsDetail(prop.ipfsCid)}
+                          >
+                            Xem hồ sơ IPFS ({prop.ipfsCid.slice(0, 14)}...)
+                          </button>
+
+                          <div className="proposal-actions">
+                            {prop.state === 1 && prop.hasVoted && (
+                              <span className="outcome-note outcome-note--done">
+                                Ví hiện tại đã bỏ phiếu cho đề xuất này
+                              </span>
+                            )}
+
+                            {prop.state === 1 && !prop.hasVoted && (
+                              <>
+                                {account && effectiveVotes <= 0 && (
+                                  <span className="outcome-note outcome-note--muted">
+                                    Không có quyền biểu quyết tại snapshot block
+                                  </span>
+                                )}
+                                <button
+                                  type="button"
+                                  className="btn btn--for btn--compact"
+                                  onClick={() => handleVote(prop.id, 1)}
+                                  disabled={loading || !canCastVote}
+                                >
+                                  Tán thành ({formatNumber(effectiveVotes, 0)} CGT)
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn btn--against btn--compact"
+                                  onClick={() => handleVote(prop.id, 0)}
+                                  disabled={loading || !canCastVote}
+                                >
+                                  Phản đối ({formatNumber(effectiveVotes, 0)} CGT)
+                                </button>
+                              </>
+                            )}
+
+                            {prop.state === 3 && !prop.executed && (
+                              <button
+                                type="button"
+                                className="btn btn--primary btn--compact"
+                                onClick={() => handleExecute(prop.id)}
+                                disabled={loading || !account || isWrongNetwork}
+                              >
+                                Thực thi giải ngân
+                              </button>
+                            )}
+
+                            {prop.executed && (
+                              <span className="outcome-note outcome-note--done">
+                                Đã giải ngân tự động từ quỹ Treasury
+                              </span>
+                            )}
+
+                            {prop.state === 2 && (
+                              <span className="outcome-note outcome-note--muted">
+                                Đề xuất không đạt điều kiện thông qua
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* TAB 2: CREATE PROPOSAL */}
+          {activeTab === 'propose' && (
+            <section aria-labelledby="propose-heading">
+              <div className="section-head">
+                <div>
+                  <h2 id="propose-heading" className="section-title">
+                    Tạo đề xuất quản trị mới
+                  </h2>
+                  <p className="section-sub">
+                    Hồ sơ chi tiết sẽ được lưu trữ lên IPFS trước khi ghi mã CID vào hợp đồng DAO.
+                  </p>
+                </div>
+              </div>
+
+              {account && !hasNFT && (
+                <div className="banner banner--danger" role="alert">
+                  <p className="banner-text">
+                    Ràng buộc phân quyền: Ví hiện tại không sở hữu Thẻ thành viên Soulbound NFT
+                    (ClubMembershipNFT). Bạn chỉ có quyền bỏ phiếu, không thể khởi tạo đề xuất giải
+                    ngân.
+                  </p>
+                </div>
+              )}
+
+              <div className="form-layout">
+                <form className="form-panel" onSubmit={handleCreateProposal} noValidate>
+                  <div className="field">
+                    <div className="field-head">
+                      <label htmlFor="prop-title">Tiêu đề đề xuất</label>
                     </div>
-                    <span className={`badge badge-${stateName.toLowerCase()}`}>
-                      {stateName}
-                    </span>
+                    <input
+                      id="prop-title"
+                      className="field-input"
+                      type="text"
+                      placeholder="Ví dụ: Mua sắm thiết bị kiểm thử ví lạnh cho phòng Lab"
+                      value={formTitle}
+                      onChange={(e) => setFormTitle(e.target.value)}
+                      aria-invalid={Boolean(formErrors.title)}
+                      aria-describedby={formErrors.title ? 'err-title' : undefined}
+                    />
+                    {formErrors.title && (
+                      <p id="err-title" className="field-error">
+                        {formErrors.title}
+                      </p>
+                    )}
                   </div>
 
-                  {/* THANH TIẾN ĐỘ VOTE */}
-                  <div className="vote-progress-container">
-                    <div className="vote-bar-labels">
-                      <span style={{ color: 'var(--success)' }}>Tán thành: {prop.forVotes} CGT ({forPercent.toFixed(1)}%)</span>
-                      <span style={{ color: 'var(--danger)' }}>Phản đối: {prop.againstVotes} CGT ({againstPercent.toFixed(1)}%)</span>
-                    </div>
-                    <div className="progress-track">
-                      <div className="progress-for" style={{ width: `${forPercent}%` }}></div>
-                      <div className="progress-against" style={{ width: `${againstPercent}%` }}></div>
-                    </div>
-                    <div className="quorum-tracker">
-                      <span>Tổng phiếu bầu: <strong>{totalVotes} CGT</strong></span>
-                      <span>Mốc Quorum cần đạt: 2,000 CGT (20%) {totalVotes >= 2000 ? '✅ Đạt Quorum' : '⚠️ Chưa đủ'}</span>
-                    </div>
-                  </div>
-
-                  {/* THAO TÁC */}
-                  <div className="proposal-actions">
-                    <button
-                      className="ipfs-badge-link"
-                      onClick={() => fetchIpfsDetail(prop.ipfsCid)}
-                      style={{ background: 'none', border: 'none', cursor: 'pointer' }}
-                    >
-                      📁 Chi tiết tài liệu IPFS (CID: {prop.ipfsCid.slice(0, 10)}...)
-                    </button>
-
-                    <div className="vote-buttons">
-                      {prop.state === 1 && ( // Active
-                        <>
-                          <button
-                            className="btn-vote-for"
-                            onClick={() => handleVote(prop.id, 1)}
-                            disabled={loading || Number(tokenBalance) <= 0}
-                          >
-                            ✓ Tán thành ({tokenBalance} phiếu)
-                          </button>
-                          <button
-                            className="btn-vote-against"
-                            onClick={() => handleVote(prop.id, 0)}
-                            disabled={loading || Number(tokenBalance) <= 0}
-                          >
-                            ✕ Phản đối ({tokenBalance} phiếu)
-                          </button>
-                        </>
-                      )}
-
-                      {prop.state === 3 && !prop.executed && ( // Succeeded
+                  <div className="field">
+                    <div className="field-head">
+                      <label htmlFor="prop-recipient">Địa chỉ ví thụ hưởng (Vendor)</label>
+                      {contractsConfig.sampleAccounts?.vendor && (
                         <button
-                          className="btn-execute"
-                          onClick={() => handleExecute(prop.id)}
-                          disabled={loading}
+                          type="button"
+                          className="field-helper-btn"
+                          onClick={() => setFormRecipient(contractsConfig.sampleAccounts.vendor)}
                         >
-                          ⚡ Kích hoạt Tự động Giải ngân (execute)
+                          Điền ví Vendor mẫu
                         </button>
                       )}
+                    </div>
+                    <input
+                      id="prop-recipient"
+                      className="field-input mono"
+                      type="text"
+                      placeholder="0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65"
+                      value={formRecipient}
+                      onChange={(e) => setFormRecipient(e.target.value)}
+                      aria-invalid={Boolean(formErrors.recipient)}
+                      aria-describedby={formErrors.recipient ? 'err-recipient' : undefined}
+                    />
+                    {formErrors.recipient && (
+                      <p id="err-recipient" className="field-error">
+                        {formErrors.recipient}
+                      </p>
+                    )}
+                  </div>
 
-                      {prop.executed && (
-                        <span style={{ color: 'var(--purple)', fontSize: '0.88rem', fontWeight: '600' }}>
-                          ✓ Đã giải ngân thành công từ Quỹ Treasury
-                        </span>
-                      )}
+                  <div className="field">
+                    <div className="field-head">
+                      <label htmlFor="prop-amount">Số tiền giải ngân từ Treasury (ETH)</label>
+                    </div>
+                    <input
+                      id="prop-amount"
+                      className="field-input mono"
+                      type="number"
+                      min="0.001"
+                      step="0.01"
+                      placeholder="0.5"
+                      value={formAmount}
+                      onChange={(e) => setFormAmount(e.target.value)}
+                      aria-invalid={Boolean(formErrors.amount)}
+                      aria-describedby={formErrors.amount ? 'err-amount' : 'hint-amount'}
+                    />
+                    {formErrors.amount ? (
+                      <p id="err-amount" className="field-error">
+                        {formErrors.amount}
+                      </p>
+                    ) : (
+                      <p id="hint-amount" className="field-hint num">
+                        Số dư khả dụng trong Treasury hiện tại: {treasuryBalance} ETH.
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="field">
+                    <div className="field-head">
+                      <label htmlFor="prop-desc">Nội dung kế hoạch và căn cứ tài chính</label>
+                    </div>
+                    <textarea
+                      id="prop-desc"
+                      className="field-textarea"
+                      placeholder="Trình bày mục đích sử dụng, hạng mục chi phí, tiến độ triển khai và đơn vị cung cấp..."
+                      value={formDescription}
+                      onChange={(e) => setFormDescription(e.target.value)}
+                      aria-invalid={Boolean(formErrors.description)}
+                      aria-describedby={formErrors.description ? 'err-desc' : undefined}
+                    />
+                    {formErrors.description && (
+                      <p id="err-desc" className="field-error">
+                        {formErrors.description}
+                      </p>
+                    )}
+                  </div>
+
+                  <button
+                    type="submit"
+                    className="btn btn--primary"
+                    style={{ width: '100%' }}
+                    disabled={loading || !account || !hasNFT || isWrongNetwork}
+                  >
+                    {loading
+                      ? 'Đang xử lý giao dịch...'
+                      : 'Tải hồ sơ lên IPFS và gửi đề xuất on-chain'}
+                  </button>
+
+                  {formStatus && (
+                    <p className="form-status" role="status">
+                      {formStatus}
+                    </p>
+                  )}
+                </form>
+
+                <aside className="form-aside" aria-label="Quy tắc tạo đề xuất">
+                  <h3>Điều kiện hợp lệ của đề xuất</h3>
+                  <ul className="rules-list">
+                    <li>
+                      <strong>Định danh Soulbound NFT</strong>
+                      Chỉ thành viên chính thức nắm giữ ClubMembershipNFT mới được gọi hàm propose().
+                    </li>
+                    <li>
+                      <strong>Chốt sổ quyền biểu quyết</strong>
+                      Hệ thống tự động ghi nhận snapshotBlock ngay khi đề xuất được tạo để chống
+                      chuyển token bầu lặp.
+                    </li>
+                    <li>
+                      <strong>Lưu trữ phi tập trung IPFS</strong>
+                      Nội dung chi tiết lưu ngoài chuỗi nhằm tối ưu gas; hợp đồng chỉ lưu mã băm CID.
+                    </li>
+                    <li>
+                      <strong>Tự động giải ngân</strong>
+                      Sau khi hết thời hạn biểu quyết, đạt {quorumPercentage}% Quorum và Tán thành
+                      lớn hơn Phản đối, bất kỳ ví nào cũng có thể gọi execute().
+                    </li>
+                  </ul>
+                </aside>
+              </div>
+            </section>
+          )}
+
+          {/* TAB 3: IPFS DOCUMENTS */}
+          {activeTab === 'ipfs' && (
+            <section aria-labelledby="ipfs-heading">
+              <div className="section-head">
+                <div>
+                  <h2 id="ipfs-heading" className="section-title">
+                    Kho tài liệu quản trị lưu trữ IPFS
+                  </h2>
+                  <p className="section-sub">
+                    Hiến pháp DAO, báo cáo dự toán và hồ sơ đề xuất được lưu off-chain và truy xuất
+                    theo mã định danh nội dung CID.
+                  </p>
+                </div>
+              </div>
+
+              <div className="doc-grid">
+                {IPFS_LIBRARY.map((doc) => (
+                  <article key={doc.cid} className="doc-card">
+                    <div>
+                      <p className="doc-category">{doc.category}</p>
+                      <h3 className="doc-title">{doc.title}</h3>
+                      <p className="doc-desc">{doc.description}</p>
+                    </div>
+                    <div>
+                      <p className="doc-cid">CID: {doc.cid}</p>
+                      <button
+                        type="button"
+                        className="btn btn--secondary btn--compact"
+                        onClick={() => fetchIpfsDetail(doc.cid)}
+                      >
+                        Mở tài liệu
+                      </button>
+                    </div>
+                  </article>
+                ))}
+              </div>
+            </section>
+          )}
+
+          {/* TAB 4: ACADEMIC PAPER REVIEW */}
+          {activeTab === 'paper' && (
+            <section aria-labelledby="paper-heading">
+              <div className="section-head">
+                <div>
+                  <h2 id="paper-heading" className="section-title">
+                    Cơ sở lý thuyết: Hệ sinh thái và tính tự trị của DAO
+                  </h2>
+                  <p className="section-sub">
+                    Tổng hợp từ nghiên cứu Mapping out the DAO Ecosystem và Assessing DAO Autonomy
+                    (Vilma Mattila et al., 5ire, 2022).
+                  </p>
+                </div>
+              </div>
+
+              <div className="paper-stack">
+                <article className="paper-block">
+                  <h3>1. Giải quyết bài toán Principal-Agent Problem</h3>
+                  <p className="paper-prose">
+                    Trong tổ chức truyền thống, xung đột lợi ích phát sinh giữa người sở hữu nguồn
+                    lực (Principal) và người đại diện điều hành (Agent) do bất cân xứng thông tin và
+                    quyền kiểm soát ngân quỹ tập trung. Mô hình DAO thay thế cơ chế ủy thác niềm tin
+                    bằng quy tắc thực thi xác định trên Blockchain.
+                  </p>
+
+                  <div className="paper-points">
+                    <div className="paper-point">
+                      <h4>Ngân quỹ on-chain (Treasury)</h4>
+                      <p>
+                        Toàn bộ tài sản nằm trong Smart Contract ClubDAO thay vì tài khoản cá nhân;
+                        không quản trị viên nào có thể rút tiền ngoài luồng biểu quyết.
+                      </p>
+                    </div>
+                    <div className="paper-point">
+                      <h4>Biểu quyết có trọng số theo Snapshot</h4>
+                      <p>
+                        Mỗi ClubGovToken tương ứng 1 phiếu bầu và được chốt tại block tạo đề xuất
+                        bằng chuẩn ERC20Votes nhằm chống chuyển token để gian lận phiếu.
+                      </p>
+                    </div>
+                    <div className="paper-point">
+                      <h4>Thực thi theo nguyên tắc Code is Law</h4>
+                      <p>
+                        Khi hết hạn biểu quyết, đạt đủ Quorum và đa số tán thành, hàm execute() tự
+                        chuyển ETH trực tiếp tới ví Vendor mà không cần khâu phê duyệt trung gian.
+                      </p>
                     </div>
                   </div>
-                </div>
-              );
-            })
+                </article>
+
+                <article className="paper-block">
+                  <h3>2. So sánh mô hình DAO và Tổ chức truyền thống</h3>
+                  <div className="table-wrap">
+                    <table className="comparison-table">
+                      <thead>
+                        <tr>
+                          <th>Tiêu chí</th>
+                          <th>Mô hình DAO (Hệ thống UIT DAO)</th>
+                          <th>Tổ chức truyền thống</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr>
+                          <td>Cơ cấu tổ chức</td>
+                          <td>Phẳng, phân quyền biểu quyết trực tiếp tới cộng đồng nắm giữ token.</td>
+                          <td>Phân tầng thứ bậc, quyền quyết định tập trung ở ban điều hành.</td>
+                        </tr>
+                        <tr>
+                          <td>Cơ chế ra quyết định</td>
+                          <td>Đề xuất công khai và bỏ phiếu on-chain theo quy chế Quorum cố định.</td>
+                          <td>Biểu quyết nội bộ kín hoặc do cá nhân lãnh đạo phê duyệt.</td>
+                        </tr>
+                        <tr>
+                          <td>Kiểm phiếu và thực thi</td>
+                          <td>
+                            Kiểm phiếu tự động theo thời gian thực và tự giải ngân bằng Smart
+                            Contract.
+                          </td>
+                          <td>Kiểm phiếu thủ công, phụ thuộc trung gian và dễ bị trì hoãn.</td>
+                        </tr>
+                        <tr>
+                          <td>Minh bạch tài chính</td>
+                          <td>
+                            Mọi giao dịch, số phiếu và tài liệu IPFS công khai, kiểm chứng độc lập
+                            100%.
+                          </td>
+                          <td>Báo cáo nội bộ định kỳ, thành viên khó kiểm chứng trực tiếp.</td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </article>
+              </div>
+            </section>
           )}
-        </section>
-      )}
+        </div>
+      </main>
 
-      {/* TAB 2: TẠO ĐỀ XUẤT */}
-      {activeTab === 'propose' && (
-        <section style={{ maxWidth: '640px', margin: '0 auto' }}>
-          <div className="section-header">
-            <h2>Tạo Đề Xuất Quản Trị Mới</h2>
+      {/* INVERTED DARK CLOSING FOOTER */}
+      <footer className="site-footer">
+        <div className="wrap footer-inner">
+          <div className="footer-brand">UIT Student Club DAO · IS355.R11</div>
+          <div className="footer-meta">
+            <span>DAO: {shortAddress(contractsConfig.ClubDAO)}</span>
+            <span>Token: {shortAddress(contractsConfig.ClubGovToken)}</span>
+            <span>NFT: {shortAddress(contractsConfig.ClubMembershipNFT)}</span>
           </div>
+        </div>
+      </footer>
 
-          {!hasNFT && (
-            <div style={{
-              background: 'var(--danger-bg)',
-              border: '1px solid var(--danger-border)',
-              padding: '16px',
-              borderRadius: 'var(--radius-md)',
-              marginBottom: '20px',
-              color: 'var(--danger)',
-              fontSize: '0.88rem'
-            }}>
-              <strong>⚠️ RÀNG BUỘC PHÂN QUYỀN (Tiêu chí 4):</strong> Ví của bạn hiện không sở hữu Thẻ thành viên NFT (ClubMembershipNFT). Bạn chỉ có thể bỏ phiếu, không có quyền tạo đề xuất chi quỹ.
-            </div>
-          )}
-
-          <form onSubmit={handleCreateProposal} className="form-card">
-            <div className="form-group">
-              <label>Tiêu đề Đề xuất *</label>
-              <input
-                className="form-input"
-                type="text"
-                placeholder="Ví dụ: Mua sắm máy chiếu phòng Lab Blockchain"
-                value={formTitle}
-                onChange={(e) => setFormTitle(e.target.value)}
-                required
-              />
-            </div>
-
-            <div className="form-group">
-              <label>Địa chỉ Người thụ hưởng (Vendor / Nhà cung cấp) *</label>
-              <input
-                className="form-input"
-                type="text"
-                placeholder="0x..."
-                value={formRecipient}
-                onChange={(e) => setFormRecipient(e.target.value)}
-                required
-              />
-            </div>
-
-            <div className="form-group">
-              <label>Số tiền xin giải ngân từ Quỹ Treasury (ETH) *</label>
-              <input
-                className="form-input"
-                type="number"
-                step="0.01"
-                placeholder="0.5"
-                value={formAmount}
-                onChange={(e) => setFormAmount(e.target.value)}
-                required
-              />
-            </div>
-
-            <div className="form-group">
-              <label>Nội dung chi tiết & Kế hoạch (Tự động đẩy lên IPFS) *</label>
-              <textarea
-                className="form-textarea"
-                placeholder="Mô tả mục đích, thời gian thực hiện và lý do xin giải ngân ngân quỹ..."
-                value={formDescription}
-                onChange={(e) => setFormDescription(e.target.value)}
-                required
-              />
-            </div>
-
-            <button
-              type="submit"
-              className="btn-connect"
-              style={{ width: '100%', marginTop: '8px' }}
-              disabled={loading || !hasNFT}
-            >
-              {loading ? 'Đang xử lý...' : 'Đẩy lên IPFS & Gửi Đề Xuất on-chain'}
-            </button>
-          </form>
-        </section>
-      )}
-
-      {/* TAB 3: IPFS HUB */}
-      {activeTab === 'ipfs' && (
-        <section>
-          <div className="section-header">
-            <h2>Tài Liệu Quản Trị Lưu Trữ Phi Tập Trung (IPFS)</h2>
-          </div>
-          <p style={{ color: 'var(--text-secondary)', marginBottom: '24px', fontSize: '0.9rem', lineHeight: '1.5' }}>
-            Toàn bộ văn bản quy chế, báo cáo tài chính và hồ sơ đề xuất đều được lưu trữ off-chain trên mạng lưới IPFS nhằm tiết kiệm tối đa chi phí gas on-chain theo yêu cầu Tiêu chí 3 của đề bài.
-          </p>
-
-          <div className="stats-grid">
-            <div className="stat-card">
-              <span className="stat-label">1. Governance Rules (Hiến pháp DAO)</span>
-              <h4 style={{ margin: '8px 0', fontSize: '1.1rem' }}>constitution.json</h4>
-              <p style={{ fontSize: '0.84rem', color: 'var(--text-secondary)', marginBottom: '16px' }}>Quy định về Quorum 20%, thời gian bầu cử và phân quyền biểu quyết theo trọng số Token.</p>
+      {/* IPFS DOCUMENT MODAL */}
+      {ipfsModalOpen && selectedIpfsData && (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="modal-ipfs-title"
+          onClick={closeIpfsModal}
+        >
+          <div className="modal-dialog" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <div>
+                <h3 id="modal-ipfs-title" className="modal-title">
+                  Tài liệu trích xuất từ IPFS
+                </h3>
+                <p className="modal-cid">CID: {selectedIpfsData.cid}</p>
+              </div>
               <button
-                className="btn-secondary"
-                onClick={() => fetchIpfsDetail("QmConstitutionJSON123456789UITDAO")}
+                type="button"
+                className="btn btn--secondary btn--compact"
+                onClick={closeIpfsModal}
               >
-                Xem chi tiết JSON
+                Đóng
               </button>
             </div>
 
-            <div className="stat-card">
-              <span className="stat-label">2. Financial Reports (Báo cáo tài chính)</span>
-              <h4 style={{ margin: '8px 0', fontSize: '1.1rem' }}>financial_report_q1.json</h4>
-              <p style={{ fontSize: '0.84rem', color: 'var(--text-secondary)', marginBottom: '16px' }}>Bảng dự toán chi phí, báo giá đối chiếu từ các nhà cung cấp thiết bị phần cứng.</p>
-              <button
-                className="btn-secondary"
-                onClick={() => fetchIpfsDetail("QmFinancialReportQ12026UITBlockchain")}
-              >
-                Xem dự toán chi phí
-              </button>
-            </div>
-
-            <div className="stat-card">
-              <span className="stat-label">3. Proposal Documentation</span>
-              <h4 style={{ margin: '8px 0', fontSize: '1.1rem' }}>proposal_equipments.md</h4>
-              <p style={{ fontSize: '0.84rem', color: 'var(--text-secondary)', marginBottom: '16px' }}>Kế hoạch chi tiết trang bị máy tính và thiết bị kiểm thử ví lạnh cho lab nghiên cứu.</p>
-              <button
-                className="btn-secondary"
-                onClick={() => fetchIpfsDetail("QmProposalEquipmentsLab2026UIT")}
-              >
-                Xem văn bản Markdown
-              </button>
-            </div>
-          </div>
-        </section>
-      )}
-
-      {/* TAB 4: PAPER & AUTONOMY ANALYSIS */}
-      {activeTab === 'paper' && (
-        <section>
-          <div className="section-header">
-            <h2>Nghiên Cứu Học Thuật: Mapping out the DAO Ecosystem & Assessing DAO Autonomy</h2>
-          </div>
-
-          <div className="stat-card" style={{ marginBottom: '20px' }}>
-            <h3 style={{ color: 'var(--primary)', marginBottom: '10px', fontSize: '1.15rem' }}>
-              1. Giải Quyết Vấn Đề "Principal-Agent Problem" Trong Quản Trị
-            </h3>
-            <p style={{ color: 'var(--text-secondary)', fontSize: '0.9rem', lineHeight: '1.6' }}>
-              Theo nghiên cứu của Vilma Mattila et al. (5ire, 2022) và giáo trình Công nghệ Blockchain, mô hình DAO loại bỏ xung đột lợi ích cốt lõi giữa <strong>người quản lý (Agent)</strong> và <strong>người sở hữu (Principal)</strong>. Trong các tổ chức truyền thống hoặc Centralized Autonomous Organization (CAO), quỹ thường bị kiểm soát bởi một nhóm nhỏ lãnh đạo có nguy cơ lạm quyền hoặc thiếu minh bạch. Trong DAO:
-            </p>
-            <ul style={{ paddingLeft: '20px', marginTop: '12px', color: 'var(--text-secondary)', fontSize: '0.88rem', lineHeight: '1.6' }}>
-              <li><strong>Ngân quỹ phi tập trung (Treasury on-chain):</strong> Tiền không nằm trong tài khoản ngân hàng của bất kỳ cá nhân nào, mà nằm trong Smart Contract của DAO.</li>
-              <li><strong>Biểu quyết dân chủ và có trọng số:</strong> Mọi thành viên nắm giữ Token (ClubGovToken) đều có quyền biểu quyết tỷ lệ với đóng góp của họ (Weighted Voting).</li>
-              <li><strong>Nguyên tắc Code is Law:</strong> Khi đề xuất đạt Quorum (20%) và đa số tán thành sau thời gian quy định, hàm <code>execute()</code> tự động chuyển tiền thẳng đến địa chỉ Vendor mà không cần bất kỳ admin hay ban giám đốc nào phê duyệt.</li>
-            </ul>
-          </div>
-
-          <div className="stat-card">
-            <h3 style={{ color: 'var(--purple)', marginBottom: '14px', fontSize: '1.15rem' }}>
-              2. Bảng So Sánh Giữa DAO và Tổ Chức Truyền Thống (Table I trong Bài Báo)
-            </h3>
-            <div style={{ overflowX: 'auto' }}>
-              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.88rem' }}>
-                <thead>
-                  <tr style={{ background: 'var(--bg-subtle)', textAlign: 'left' }}>
-                    <th style={{ padding: '12px', borderBottom: '1px solid var(--border-light)' }}>Tiêu chí so sánh</th>
-                    <th style={{ padding: '12px', borderBottom: '1px solid var(--border-light)', color: 'var(--primary)' }}>Mô hình DAO (Hệ thống này)</th>
-                    <th style={{ padding: '12px', borderBottom: '1px solid var(--border-light)', color: 'var(--text-muted)' }}>Tổ chức truyền thống</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr>
-                    <td style={{ padding: '12px', borderBottom: '1px solid var(--border-light)' }}><strong>Cơ cấu tổ chức</strong></td>
-                    <td style={{ padding: '12px', borderBottom: '1px solid var(--border-light)' }}>Phẳng, dân chủ hóa hoàn toàn.</td>
-                    <td style={{ padding: '12px', borderBottom: '1px solid var(--border-light)' }}>Phân tầng, tập quyền thứ bậc cao.</td>
-                  </tr>
-                  <tr>
-                    <td style={{ padding: '12px', borderBottom: '1px solid var(--border-light)' }}><strong>Cơ chế ra quyết định</strong></td>
-                    <td style={{ padding: '12px', borderBottom: '1px solid var(--border-light)' }}>Bắt buộc phải bỏ phiếu cộng đồng on-chain.</td>
-                    <td style={{ padding: '12px', borderBottom: '1px solid var(--border-light)' }}>Một số ít lãnh đạo tự quyết hoặc biểu quyết nội bộ kín.</td>
-                  </tr>
-                  <tr>
-                    <td style={{ padding: '12px', borderBottom: '1px solid var(--border-light)' }}><strong>Kiểm phiếu & Thực thi</strong></td>
-                    <td style={{ padding: '12px', borderBottom: '1px solid var(--border-light)' }}>Kiểm phiếu tức thời và tự động thực thi bởi Smart Contract không cần trung gian.</td>
-                    <td style={{ padding: '12px', borderBottom: '1px solid var(--border-light)' }}>Kiểm phiếu thủ công, kết quả có thể bị thao túng hoặc trì hoãn.</td>
-                  </tr>
-                  <tr>
-                    <td style={{ padding: '12px', borderBottom: '1px solid var(--border-light)' }}><strong>Minh bạch & Trách nhiệm</strong></td>
-                    <td style={{ padding: '12px', borderBottom: '1px solid var(--border-light)' }}>100% công khai, có thể kiểm chứng độc lập trên Blockchain & IPFS.</td>
-                    <td style={{ padding: '12px', borderBottom: '1px solid var(--border-light)' }}>Báo cáo nội bộ kín, giới hạn tiếp cận với công chúng.</td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </section>
-      )}
-
-      {/* MODAL XEM CHI TIẾT IPFS */}
-      {selectedIpfsData && (
-        <div className="modal-overlay" onClick={() => setSelectedIpfsData(null)}>
-          <div className="modal-content" onClick={(e) => e.stopPropagation()}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px' }}>
-              <h3 style={{ fontFamily: 'var(--font-display)', fontSize: '1.2rem' }}>Tài liệu trích xuất từ IPFS</h3>
-              <button
-                style={{ background: 'none', border: 'none', color: 'var(--text-muted)', fontSize: '1.2rem', cursor: 'pointer' }}
-                onClick={() => setSelectedIpfsData(null)}
-              >
-                ✕
-              </button>
-            </div>
-            
-            <p style={{ fontSize: '0.8rem', color: 'var(--primary)', fontFamily: 'var(--font-mono)', marginBottom: '12px' }}>
-              IPFS CID: {selectedIpfsData.cid}
-            </p>
-
-            <pre className="modal-pre">
-              {typeof selectedIpfsData.content === 'string'
-                ? selectedIpfsData.content
-                : JSON.stringify(selectedIpfsData.content || selectedIpfsData, null, 2)}
+            <pre className="modal-code">
+              {loadingIpfs
+                ? 'Đang tải nội dung tài liệu từ IPFS...'
+                : formatIpfsContent(selectedIpfsData)}
             </pre>
 
-            <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-              <button className="btn-secondary" onClick={() => setSelectedIpfsData(null)}>
+            <div className="modal-footer">
+              <button
+                type="button"
+                className="btn btn--secondary btn--compact"
+                onClick={() => copyText(selectedIpfsData.cid, 'modal-cid')}
+              >
+                {copiedKey === 'modal-cid' ? 'Đã sao chép CID' : 'Sao chép CID'}
+              </button>
+              <button
+                type="button"
+                className="btn btn--ink btn--compact"
+                onClick={closeIpfsModal}
+              >
                 Đóng cửa sổ
               </button>
             </div>
