@@ -2,11 +2,12 @@
   "daoName": "UIT Student Club DAO",
   "version": "1.0.0",
   "governanceRules": {
-    "membershipCriteria": "Ví phải nắm giữ ít nhất 01 NFT Thẻ thành viên (ClubMembershipNFT) để được tạo đề xuất (propose).",
-    "votingPower": "Trọng số biểu quyết dựa trên số dư ERC-20 ClubGovToken (1 Token = 1 Phiếu bầu).",
+    "membershipCriteria": "Ví phải nắm giữ ít nhất 01 Soulbound NFT Thẻ thành viên (ClubMembershipNFT, không chuyển nhượng) để được tạo đề xuất (propose).",
+    "votingPower": "Trọng số biểu quyết dựa trên số dư ERC-20 ClubGovToken tại snapshot block lúc tạo đề xuất (ERC20Votes, 1 Token = 1 Phiếu bầu).",
     "quorumPercentage": 20,
     "votingPeriodSeconds": 86400,
-    "executionPolicy": "Tự động kích hoạt giải ngân quỹ Treasury sau khi hết hạn biểu quyết và đạt đủ Quorum + số phiếu tán thành > phản đối.",
+    "demoVotingPeriodSeconds": 300,
+    "executionPolicy": "Tự động kích hoạt giải ngân quỹ Treasury sau khi hết hạn biểu quyết và đạt đủ Quorum tại snapshot + số phiếu tán thành > phản đối.",
     "treasuryPolicy": "Ngân quỹ phục vụ cho các hoạt động nghiên cứu khoa học, mua sắm trang thiết bị và tổ chức sự kiện học thuật cho sinh viên UIT."
   },
   "roles": [

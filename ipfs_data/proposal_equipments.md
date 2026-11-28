@@ -3,7 +3,7 @@
 - **Mã đề xuất:** PROP-2026-001
 - **Người đề xuất:** Ban Kỹ thuật CLB Sinh viên UIT (Sở hữu Membership NFT #1)
 - **Số tiền xin giải ngân:** 0.5 ETH
-- **Đơn vị cung cấp (Người thụ hưởng):** Công ty Thiết bị Công nghệ ABC (`0x70997970C51812dc3A010C7d01b50e0d17dc79C8`)
+- **Đơn vị cung cấp (Người thụ hưởng):** Công ty Thiết bị Công nghệ ABC (`0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65`)
 
 ---
 
