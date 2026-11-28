@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pragma solidity ^0.8.20;
+pragma solidity ^0.8.24;
 
 import "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 import "./ClubMembershipNFT.sol";
@@ -10,7 +10,7 @@ import "./ClubGovToken.sol";
  * @dev Tiêu chí 1: Xây dựng & Triển khai Hợp đồng thông minh Quản trị DAO.
  * Giải quyết bài toán "Principal-Agent Problem":
  * - Ngân quỹ nằm trong hợp đồng thông minh (Treasury).
- * - Mọi đề xuất chi tiêu phải được bỏ phiếu minh bạch.
+ * - Mọi đề xuất chi tiêu phải được bỏ phiếu minh bạch theo Snapshot (ERC20Votes).
  * - Tự động giải ngân qua hàm execute() khi đủ Quorum & đa số tán thành, không cần Admin duyệt.
  */
 contract ClubDAO is ReentrancyGuard {
@@ -34,10 +34,11 @@ contract ClubDAO is ReentrancyGuard {
         uint256 amount;
         string title;
         string ipfsCid;        // CID IPFS chua tai lieu, ke hoach, bao cao tai chinh
-        uint256 forVotes;      // Tong so phieu tan thanh (tinh theo token weight)
-        uint256 againstVotes;  // Tong so phieu phan doi (tinh theo token weight)
+        uint256 forVotes;      // Tong so phieu tan thanh (tinh theo snapshot token weight)
+        uint256 againstVotes;  // Tong so phieu phan doi (tinh theo snapshot token weight)
         uint256 startTime;     // Thoi diem bat dau bo phieu
         uint256 endTime;       // Thoi diem ket thuc bo phieu
+        uint256 snapshotBlock; // Block chot so du token & tong cung (chong transfer/flash voting)
         bool executed;         // Da giai ngan/thuc thi chua
         mapping(address => bool) hasVoted; // Chong Double Voting
     }
@@ -84,6 +85,9 @@ contract ClubDAO is ReentrancyGuard {
         uint256 _votingDurationInSeconds,
         uint256 _quorumPercentage
     ) {
+        require(_membershipNFTAddress != address(0), "DAO: Invalid NFT address");
+        require(_govTokenAddress != address(0), "DAO: Invalid token address");
+        require(_votingDurationInSeconds > 0, "DAO: Voting duration must be > 0");
         require(_quorumPercentage > 0 && _quorumPercentage <= 100, "DAO: Quorum percentage must be 1-100");
         membershipNFT = ClubMembershipNFT(_membershipNFTAddress);
         govToken = ClubGovToken(_govTokenAddress);
@@ -103,10 +107,7 @@ contract ClubDAO is ReentrancyGuard {
     /**
      * @dev 1. Nghiệp vụ propose():
      * RÀNG BUỘC ĐỊNH DANH (Tiêu chí 4): Chỉ ví sở hữu Membership NFT mới được tạo đề xuất.
-     * @param recipient Dia chi nhan giai ngan (nguoi ban thiet bi, nha cung cap, thanh vien to chuc)
-     * @param amount So luong ETH can giai ngan
-     * @param title Tieu de de xuat
-     * @param ipfsCid Ma CID tren IPFS chua tai lieu chi tiet, ke hoach & bao cao tai chinh
+     * Chốt snapshotBlock = block.number - 1 để cố định quyền biểu quyết và tổng cung tính Quorum.
      */
     function propose(
         address payable recipient,
@@ -120,8 +121,17 @@ contract ClubDAO is ReentrancyGuard {
             "DAO: Must hold a Membership Card NFT to propose"
         );
         require(recipient != address(0), "DAO: Invalid recipient address");
+        require(amount > 0, "DAO: Amount must be greater than 0");
         require(amount <= address(this).balance, "DAO: Treasury does not have enough ETH");
+        require(bytes(title).length > 0, "DAO: Title cannot be empty");
         require(bytes(ipfsCid).length > 0, "DAO: IPFS CID cannot be empty");
+        require(block.number > 0, "DAO: Invalid snapshot block");
+
+        uint256 snapshotBlock = block.number - 1;
+        require(
+            govToken.getPastTotalSupply(snapshotBlock) > 0,
+            "DAO: No governance tokens exist at snapshot"
+        );
 
         proposalCount++;
         uint256 proposalId = proposalCount;
@@ -135,6 +145,7 @@ contract ClubDAO is ReentrancyGuard {
         newProp.ipfsCid = ipfsCid;
         newProp.startTime = block.timestamp;
         newProp.endTime = block.timestamp + votingDuration;
+        newProp.snapshotBlock = snapshotBlock;
         newProp.executed = false;
 
         emit ProposalCreated(
@@ -153,7 +164,8 @@ contract ClubDAO is ReentrancyGuard {
 
     /**
      * @dev 2. Nghiệp vụ vote():
-     * Cho phep thanh vien bo phieu dua tren so luong Token ERC-20 so huu (Weighted Voting).
+     * Cho phep thanh vien bo phieu dua tren quyen bieu quyet da chot tai snapshotBlock (Weighted Voting).
+     * Ngan chan chuyen token sang vi khac de vote nhieu lan (Transfer/Flash Voting).
      * @param proposalId ID cua de xuat
      * @param support 0 = Against (Phan doi), 1 = For (Tan thanh)
      */
@@ -168,8 +180,8 @@ contract ClubDAO is ReentrancyGuard {
         // RANG BUOC CHONG DOUBLE VOTING
         require(!prop.hasVoted[msg.sender], "DAO: You have already voted on this proposal");
 
-        // RANG BUOC SUC NANG PHIEU BAU (Weighted voting bang ERC-20 token)
-        uint256 voterWeight = govToken.balanceOf(msg.sender);
+        // RANG BUOC SUC NANG PHIEU BAU TAI SNAPSHOT (Chong transfer token vote lap)
+        uint256 voterWeight = govToken.getPastVotes(msg.sender, prop.snapshotBlock);
         require(voterWeight > 0, "DAO: Must hold governance tokens to vote");
 
         require(support == uint8(VoteType.Against) || support == uint8(VoteType.For), "DAO: Invalid vote type");
@@ -187,7 +199,7 @@ contract ClubDAO is ReentrancyGuard {
 
     /**
      * @dev 3. Nghiệp vụ execute():
-     * Tu dong giai ngan neu de xuat dat du dieu kien (Quorum & Da so tan thanh sau khi het han).
+     * Tu dong giai ngan neu de xuat dat du dieu kien (Quorum tai snapshot & Da so tan thanh sau khi het han).
      * Bat ky ai cung co the goi ham nay de trigger he thong ("Code is Law", khong phu thuoc admin).
      * @param proposalId ID cua de xuat
      */
@@ -199,12 +211,12 @@ contract ClubDAO is ReentrancyGuard {
         require(block.timestamp > prop.endTime, "DAO: Voting period is still active");
         require(!prop.executed, "DAO: Proposal has already been executed");
 
-        // RANG BUOC QUORUM: Tong so phieu bau phai dat toi thieu X% tong token luu hanh
+        // RANG BUOC QUORUM TAI SNAPSHOT: Tong so phieu bau phai dat toi thieu X% tong cung luc tao de xuat
         uint256 totalVotes = prop.forVotes + prop.againstVotes;
-        uint256 totalTokenSupply = govToken.totalSupply();
+        uint256 totalTokenSupply = govToken.getPastTotalSupply(prop.snapshotBlock);
         uint256 requiredQuorum = (totalTokenSupply * quorumPercentage) / 100;
 
-        require(totalVotes >= requiredQuorum, "DAO: Quorum not reached");
+        require(totalVotes > 0 && totalVotes >= requiredQuorum, "DAO: Quorum not reached");
 
         // RANG BUOC DA SO: So phieu Tan thanh phai lon hon Phan doi
         require(prop.forVotes > prop.againstVotes, "DAO: Proposal was defeated (For <= Against)");
@@ -238,10 +250,10 @@ contract ClubDAO is ReentrancyGuard {
         }
 
         uint256 totalVotes = prop.forVotes + prop.againstVotes;
-        uint256 totalTokenSupply = govToken.totalSupply();
+        uint256 totalTokenSupply = govToken.getPastTotalSupply(prop.snapshotBlock);
         uint256 requiredQuorum = (totalTokenSupply * quorumPercentage) / 100;
 
-        if (totalVotes < requiredQuorum || prop.forVotes <= prop.againstVotes) {
+        if (totalVotes == 0 || totalVotes < requiredQuorum || prop.forVotes <= prop.againstVotes) {
             return ProposalState.Defeated;
         }
 
@@ -249,7 +261,7 @@ contract ClubDAO is ReentrancyGuard {
     }
 
     /**
-     * @dev Doc thong tin chi tiet cua Proposal
+     * @dev Doc thong tin chi tiet cua Proposal (giu nguyen 12 truong tuong thich Backend & Frontend)
      */
     function getProposal(uint256 proposalId) external view returns (
         uint256 id,
@@ -282,6 +294,21 @@ contract ClubDAO is ReentrancyGuard {
             prop.executed,
             state(proposalId)
         );
+    }
+
+    /**
+     * @dev Doc thong tin snapshot va nguong Quorum dong cua Proposal
+     */
+    function getProposalSnapshot(uint256 proposalId) external view returns (
+        uint256 snapshotBlock,
+        uint256 snapshotSupply,
+        uint256 requiredQuorum
+    ) {
+        require(proposalId > 0 && proposalId <= proposalCount, "DAO: Invalid proposal ID");
+        Proposal storage prop = _proposals[proposalId];
+        uint256 supply = govToken.getPastTotalSupply(prop.snapshotBlock);
+        uint256 quorum = (supply * quorumPercentage) / 100;
+        return (prop.snapshotBlock, supply, quorum);
     }
 
     /**

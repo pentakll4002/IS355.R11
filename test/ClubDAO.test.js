@@ -52,15 +52,37 @@ describe("Mô hình Quản trị Phi tập trung - ClubDAO Test Suite", function
     await govToken.mint(owner.address, ethers.parseEther("5000"), "Reserve");
   });
 
-  describe("Tiêu chí 4: Tokenomics & Phân quyền (ERC-20 / NFT)", function () {
+  describe("Tiêu chí 4: Tokenomics & Phân quyền (ERC-20 Snapshot / Soulbound NFT)", function () {
     it("Ví có NFT mới được xác nhận là thành viên chính thức", async function () {
       expect(await membershipNFT.isMember(memberProposer.address)).to.equal(true);
       expect(await membershipNFT.isMember(nonMember.address)).to.equal(false);
     });
 
-    it("Số dư ERC-20 được phân bổ chính xác cho các cử tri", async function () {
+    it("Không thể mint trùng NFT cho ví đã có thẻ thành viên", async function () {
+      await expect(
+        membershipNFT.mintMemberCard(memberProposer.address, "Ban Chu Nhiem")
+      ).to.be.revertedWith("Member already owns an NFT card");
+    });
+
+    it("Thẻ thành viên NFT là Soulbound - KHÔNG thể chuyển nhượng sang ví khác", async function () {
+      await expect(
+        membershipNFT.connect(memberProposer).transferFrom(memberProposer.address, nonMember.address, 1)
+      ).to.be.revertedWith("NFT: Membership card is soulbound and non-transferable");
+    });
+
+    it("Admin có thể thu hồi (revoke) thẻ thành viên khi rời tổ chức", async function () {
+      await expect(membershipNFT.revokeMemberCard(1))
+        .to.emit(membershipNFT, "MembershipRevoked")
+        .withArgs(memberProposer.address, 1);
+
+      expect(await membershipNFT.isMember(memberProposer.address)).to.equal(false);
+    });
+
+    it("Số dư ERC-20 và quyền biểu quyết (auto-delegate) được phân bổ chính xác", async function () {
       expect(await govToken.balanceOf(voter1.address)).to.equal(ethers.parseEther("3000"));
+      expect(await govToken.getVotes(voter1.address)).to.equal(ethers.parseEther("3000"));
       expect(await govToken.balanceOf(voter2.address)).to.equal(ethers.parseEther("1000"));
+      expect(await govToken.getVotes(voter2.address)).to.equal(ethers.parseEther("1000"));
       expect(await govToken.totalSupply()).to.equal(ethers.parseEther("10000"));
     });
   });
@@ -75,21 +97,35 @@ describe("Mô hình Quản trị Phi tập trung - ClubDAO Test Suite", function
       ).to.be.revertedWith("DAO: Must hold a Membership Card NFT to propose");
     });
 
-    it("Thành viên CÓ NFT thẻ thành viên tạo đề xuất thành công", async function () {
+    it("Thành viên CÓ NFT thẻ thành viên tạo đề xuất thành công và lưu Snapshot", async function () {
       await expect(
         dao.connect(memberProposer).propose(vendor.address, proposalAmount, "Mua may chieu", ipfsCid)
-      )
-        .to.emit(dao, "ProposalCreated")
-        ;
+      ).to.emit(dao, "ProposalCreated");
 
       const prop = await dao.getProposal(1);
       expect(prop.title).to.equal("Mua may chieu");
       expect(prop.amount).to.equal(proposalAmount);
       expect(prop.ipfsCid).to.equal(ipfsCid);
       expect(prop.executed).to.equal(false);
+
+      const snapshot = await dao.getProposalSnapshot(1);
+      expect(snapshot.snapshotSupply).to.equal(ethers.parseEther("10000"));
+      expect(snapshot.requiredQuorum).to.equal(ethers.parseEther("2000"));
     });
 
-    it("Không thể đề xuất rút vượt quá số dư trong Treasury", async function () {
+    it("Không thể đề xuất rút 0 ETH, tiêu đề rỗng, IPFS CID rỗng hoặc vượt quá Treasury", async function () {
+      await expect(
+        dao.connect(memberProposer).propose(vendor.address, 0, "Mua may chieu", ipfsCid)
+      ).to.be.revertedWith("DAO: Amount must be greater than 0");
+
+      await expect(
+        dao.connect(memberProposer).propose(vendor.address, proposalAmount, "", ipfsCid)
+      ).to.be.revertedWith("DAO: Title cannot be empty");
+
+      await expect(
+        dao.connect(memberProposer).propose(vendor.address, proposalAmount, "Mua may chieu", "")
+      ).to.be.revertedWith("DAO: IPFS CID cannot be empty");
+
       const excessiveAmount = ethers.parseEther("100.0");
       await expect(
         dao.connect(memberProposer).propose(vendor.address, excessiveAmount, "Rut het quy", ipfsCid)
@@ -97,7 +133,7 @@ describe("Mô hình Quản trị Phi tập trung - ClubDAO Test Suite", function
     });
   });
 
-  describe("Tiêu chí 1: Nghiệp vụ vote() & Sức nặng phiếu bầu (Weighted Voting)", function () {
+  describe("Tiêu chí 1: Nghiệp vụ vote(), Snapshot & Chống gian lận", function () {
     const proposalAmount = ethers.parseEther("0.5");
     const ipfsCid = "QmTestIPFSHashProposalEquipments123456789";
 
@@ -105,7 +141,7 @@ describe("Mô hình Quản trị Phi tập trung - ClubDAO Test Suite", function
       await dao.connect(memberProposer).propose(vendor.address, proposalAmount, "Mua may chieu", ipfsCid);
     });
 
-    it("Tính toán chính xác sức nặng phiếu bầu dựa trên số dư ERC-20", async function () {
+    it("Tính toán chính xác sức nặng phiếu bầu dựa trên số dư ERC-20 tại Snapshot", async function () {
       // voter1 bo phieu Tan thanh (1) -> 3000 phieu
       await dao.connect(voter1).vote(1, 1);
       let prop = await dao.getProposal(1);
@@ -126,9 +162,38 @@ describe("Mô hình Quản trị Phi tập trung - ClubDAO Test Suite", function
       );
     });
 
+    it("Ngăn chặn tấn công chuyển Token sang ví khác để bỏ phiếu lặp (Transfer/Flash Voting)", async function () {
+      // voter1 vote xong voi 3,000 CGT
+      await dao.connect(voter1).vote(1, 1);
+
+      // voter1 chuyen toan bo 3,000 CGT sang vi nonMember de co gang vote lan 2
+      await govToken.connect(voter1).transfer(nonMember.address, ethers.parseEther("3000"));
+      expect(await govToken.balanceOf(nonMember.address)).to.equal(ethers.parseEther("3000"));
+
+      // nonMember KHONG the vote tren de xuat #1 vi tai snapshotBlock so du la 0
+      await expect(dao.connect(nonMember).vote(1, 1)).to.be.revertedWith(
+        "DAO: Must hold governance tokens to vote"
+      );
+
+      // Nhung voi de xuat #2 tao SAU khi nhan token, nonMember co the vote hop le
+      await dao.connect(memberProposer).propose(vendor.address, proposalAmount, "De xuat moi", ipfsCid);
+      await dao.connect(nonMember).vote(2, 1);
+      const prop2 = await dao.getProposal(2);
+      expect(prop2.forVotes).to.equal(ethers.parseEther("3000"));
+    });
+
     it("Ví không có token quản trị không được phép bỏ phiếu", async function () {
       await expect(dao.connect(nonMember).vote(1, 1)).to.be.revertedWith(
         "DAO: Must hold governance tokens to vote"
+      );
+    });
+
+    it("Không thể bỏ phiếu sau khi hết hạn hoặc truyền giá trị support không hợp lệ", async function () {
+      await expect(dao.connect(voter1).vote(1, 2)).to.be.revertedWith("DAO: Invalid vote type");
+
+      await time.increase(VOTING_DURATION + 1);
+      await expect(dao.connect(voter1).vote(1, 1)).to.be.revertedWith(
+        "DAO: Voting period has ended"
       );
     });
   });
@@ -155,6 +220,31 @@ describe("Mô hình Quản trị Phi tập trung - ClubDAO Test Suite", function
       await time.increase(VOTING_DURATION + 1);
 
       await expect(dao.execute(1)).to.be.revertedWith("DAO: Quorum not reached");
+    });
+
+    it("Không thể execute() nếu đề xuất bị bác bỏ (For <= Against)", async function () {
+      // voter1 phan doi (3,000) > voter2 tan thanh (1,000)
+      await dao.connect(voter1).vote(1, 0);
+      await dao.connect(voter2).vote(1, 1);
+
+      await time.increase(VOTING_DURATION + 1);
+
+      expect(await dao.state(1)).to.equal(2); // Defeated
+      await expect(dao.execute(1)).to.be.revertedWith("DAO: Proposal was defeated (For <= Against)");
+    });
+
+    it("Ngưỡng Quorum cố định theo Snapshot - không bị pha loãng nếu mint thêm token sau khi tạo đề xuất", async function () {
+      await dao.connect(voter1).vote(1, 1); // 3,000 >= 2,000 Quorum tai snapshot
+
+      // Admin mint them 100,000 token SAU khi de xuat da tao
+      await govToken.mint(owner.address, ethers.parseEther("100000"), "Post-proposal mint");
+
+      await time.increase(VOTING_DURATION + 1);
+
+      // Van execute thanh cong vi snapshotSupply = 10,000 (Quorum = 2,000)
+      await expect(dao.execute(1))
+        .to.emit(dao, "ProposalExecuted")
+        .withArgs(1, vendor.address, proposalAmount);
     });
 
     it("Tự động giải ngân ETH cho người nhận khi đạt đủ Quorum và Tán thành > Phản đối", async function () {
