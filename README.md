@@ -22,11 +22,16 @@
 ## CHỨC NĂNG CHÍNH
 
 - **Định danh thành viên bằng Soulbound NFT (`ClubMembershipNFT`):** Thẻ thành viên ERC-721 khóa chuyển nhượng (chỉ mint hoặc thu hồi bởi quản trị); chỉ ví sở hữu NFT mới được tạo đề xuất chi quỹ (`propose()`).
-- **Biểu quyết có trọng số theo Snapshot (`ClubGovToken` — `ERC20Votes`):** `1 CGT = 1 phiếu bầu`, tự động self-delegate khi nhận token, chốt số dư và tổng cung tại `snapshotBlock` lúc tạo đề xuất để chống tấn công chuyển token vote lặp và chống pha loãng Quorum.
-- **Tự động giải ngân ngân quỹ (`ClubDAO`):** Kiểm tra thời hạn biểu quyết, ngưỡng Quorum tối thiểu 20%, đa số tán thành (`forVotes > againstVotes`) và tự chuyển ETH từ Treasury đến ví thụ hưởng qua `execute()` với bảo vệ `ReentrancyGuard`.
-- **Lưu trữ tài liệu phi tập trung (IPFS):** Lưu Hiến pháp DAO, báo cáo dự toán tài chính và nội dung đề xuất off-chain qua Pinata IPFS hoặc cache cục bộ, chỉ lưu mã băm CID on-chain.
-- **Backend Web3.py & Automation Bot:** Xác thực số dư và quyền biểu quyết on-chain, phục vụ API IPFS (có bảo vệ chống Path Traversal), tiện ích tua thời gian Hardhat EVM và bot quét tự động gọi `execute()`.
-- **Giao diện Web3 DApp (React + Ethers.js):** Kết nối MetaMask, cảnh báo và chuyển mạng `Hardhat Local (31337)`, hiển thị đếm ngược theo thời gian khối, theo dõi Quorum động và xem trực tiếp hồ sơ IPFS.
+- **Biểu quyết có trọng số theo Snapshot & Ủy quyền (`ClubGovToken` — `ERC20Votes`):** `1 CGT = 1 phiếu bầu`, tự động self-delegate khi nhận token, hỗ trợ ủy quyền phiếu (`delegate()`), chốt số dư và tổng cung tại `snapshotBlock` lúc tạo đề xuất để chống tấn công chuyển token vote lặp và chống pha loãng Quorum.
+- **Tự động giải ngân & Nạp quỹ Treasury (`ClubDAO`):** Bất kỳ thành viên nào cũng có thể nạp ETH trực tiếp vào Treasury ngay trên giao diện (`receive()`); đề xuất hết hạn đạt Quorum tối thiểu 20% và `forVotes > againstVotes` sẽ tự chuyển ETH đến ví thụ hưởng qua `execute()` với bảo vệ `ReentrancyGuard`.
+- **Lưu trữ tài liệu phi tập trung (IPFS):** Lưu Hiến pháp DAO, báo cáo dự toán tài chính và nội dung đề xuất off-chain qua Pinata IPFS hoặc cache cục bộ (có bảo vệ chống Path Traversal), chỉ lưu mã băm CID on-chain.
+- **Backend Web3.py & Automation Bot:** Xác thực số dư và quyền biểu quyết on-chain, phục vụ API IPFS, tiện ích tua thời gian Hardhat EVM và bot quét tự động gọi `execute()`.
+- **Giao diện Web3 DApp 6 tab (React + Ethers.js, tối giản không icon):**
+  - **Bảng đề xuất:** Bộ lọc trạng thái (`Tất cả`, `Đang biểu quyết`, `Đạt điều kiện`, `Đã giải ngân`, `Không đạt`), đếm ngược theo thời gian khối, Quorum động, nút `Nạp quỹ ETH`, cảnh báo và chuyển mạng nhanh `Hardhat Local (31337)`.
+  - **Tạo đề xuất:** Biểu mẫu validate đầu vào trực tiếp, tải hồ sơ lên IPFS và gửi giao dịch `propose()`.
+  - **Thành viên:** Ủy quyền biểu quyết (`ERC20Votes Delegate`), xem danh sách hội viên Soulbound NFT và bảng quản trị cho ví Owner (cấp/thu hồi thẻ NFT, phát hành thêm CGT).
+  - **Lịch sử:** Nhật ký minh bạch on-chain đọc 4 Event từ `ClubDAO` (`TreasuryDeposited`, `ProposalCreated`, `Voted`, `ProposalExecuted`) kèm bộ lọc, số Block, thời gian và TxHash.
+  - **Tài liệu IPFS & Lý thuyết:** Tra cứu tài liệu quản trị off-chain và tổng quan học thuật về *Principal-Agent Problem*.
 
 ## CẤU TRÚC THƯ MỤC
 
@@ -34,7 +39,7 @@
 IS355.R11/
 ├── contracts/                  # Smart Contracts (Solidity 0.8.24 + OpenZeppelin v5)
 │   ├── ClubMembershipNFT.sol   # Soulbound ERC-721: thẻ thành viên (quyền propose)
-│   ├── ClubGovToken.sol        # ERC-20 + ERC20Votes: token quản trị theo snapshot
+│   ├── ClubGovToken.sol        # ERC-20 + ERC20Votes: token quản trị theo snapshot & delegate
 │   └── ClubDAO.sol             # Core DAO: Treasury, propose, vote, execute, Quorum 20%
 ├── test/
 │   └── ClubDAO.test.js         # 19 Unit Tests kiểm thử nghiệp vụ & bảo mật
@@ -47,11 +52,12 @@ IS355.R11/
 │   └── requirements.txt
 ├── frontend/                   # React 18 + Vite + Ethers.js v6 DApp
 │   └── src/
-│       ├── App.jsx             # Bảng đề xuất, Tạo đề xuất, Kho IPFS, Lý thuyết
-│       └── App.css
+│       ├── App.jsx             # 6 tab quản trị, nạp quỹ, lọc đề xuất, lịch sử on-chain, admin
+│       └── App.css             # Giao diện tối giản Cool Grey & Cobalt, không icon
 ├── ipfs_data/                  # Tài liệu quản trị mẫu (Hiến pháp, Dự toán, Đề xuất)
+├── start.bat                   # Script khởi chạy nhanh toàn bộ hệ thống bằng 1 lệnh (Windows)
 ├── hardhat.config.js           # Cấu hình Hardhat & mạng localhost / Sepolia
-└── README_DAO.md               # Hướng dẫn cài đặt chi tiết & kịch bản demo 3 ví
+└── README_DAO.md               # Hướng dẫn cài đặt chi tiết & kịch bản demo đầy đủ
 ```
 
 ## CÔNG NGHỆ SỬ DỤNG
@@ -60,7 +66,7 @@ IS355.R11/
 - **Backend & Automation:** [FastAPI](https://fastapi.tiangolo.com/), [Python 3.11](https://www.python.org/), [Web3.py](https://web3py.readthedocs.io/)
 - **Frontend DApp:** [React 18](https://react.dev/), [Vite](https://vitejs.dev/), [Ethers.js v6](https://docs.ethers.org/)
 - **Lưu trữ phi tập trung:** [IPFS](https://ipfs.tech/) / [Pinata](https://www.pinata.cloud/)
-- **Triển khai:** Local CLI hoặc [Docker Compose](https://docs.docker.com/compose/)
+- **Triển khai:** Script `start.bat` (Windows), Local CLI hoặc [Docker Compose](https://docs.docker.com/compose/)
 
 ## THÀNH VIÊN NHÓM
 
@@ -75,7 +81,7 @@ IS355.R11/
 Xem hướng dẫn chi tiết cài đặt, cấu hình MetaMask và kịch bản demo đầy đủ tại [README_DAO.md](./README_DAO.md).
 
 ```bash
-# 1. Cài đặt thư viện (Root, Frontend, Python venv)
+# 1. Cài đặt thư viện (làm 1 lần đầu)
 npm install
 cd frontend && npm install && cd ..
 python -m venv .venv
@@ -85,8 +91,6 @@ pip install -r backend/requirements.txt
 # 2. Chạy kiểm thử Smart Contract (19 unit tests)
 npx hardhat test
 
-# 3. Khởi chạy hệ thống local (3 cửa sổ terminal)
-# Terminal 1: npx hardhat node
-# Terminal 2: npm run deploy:local && .\.venv\Scripts\activate && python backend/app.py
-# Terminal 3: cd frontend && npm run dev
+# 3. Khởi chạy toàn bộ hệ thống trên Windows bằng 1 lệnh (hoặc click đúp start.bat)
+.\start.bat
 ```

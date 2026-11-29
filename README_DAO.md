@@ -11,7 +11,7 @@
 IS355.R11/
 ├── contracts/                  # 1. SMART CONTRACTS (Tiêu chí 1 & 4)
 │   ├── ClubMembershipNFT.sol   # Soulbound ERC-721: Thẻ thành viên khóa chuyển nhượng (gatekeeper cho propose)
-│   ├── ClubGovToken.sol        # ERC-20 + ERC20Votes: Token quản trị có Snapshot chống vote lặp
+│   ├── ClubGovToken.sol        # ERC-20 + ERC20Votes: Token quản trị có Snapshot & Delegate
 │   └── ClubDAO.sol             # Core DAO: Quorum 20% theo snapshot, propose, vote, execute, Treasury
 ├── test/
 │   └── ClubDAO.test.js         # Bộ 19 Unit Tests Hardhat kiểm tra nghiệp vụ & bảo mật
@@ -24,13 +24,14 @@ IS355.R11/
 │   └── ipfs_service.py         # Tích hợp Pinata IPFS, cache cục bộ & chống Path Traversal
 ├── frontend/                   # 3. GIAO DIỆN WEB3 DAPP (Tiêu chí 2)
 │   ├── src/
-│   │   ├── App.jsx             # Bảng đề xuất, Tạo đề xuất, Kho IPFS, Lý thuyết, Kết nối MetaMask
+│   │   ├── App.jsx             # 6 tab: Bảng đề xuất, Tạo đề xuất, Thành viên, Lịch sử, IPFS, Lý thuyết
 │   │   └── App.css             # Giao diện tối giản Cool Grey & Cobalt, không icon
 │   └── package.json
 ├── ipfs_data/                  # 4. TÀI LIỆU QUẢN TRỊ IPFS (Tiêu chí 3)
 │   ├── constitution.json       # Governance Rules (Hiến pháp DAO)
 │   ├── proposal_equipments.md  # Proposal Documentation (Đề xuất mua sắm phòng Lab)
 │   └── financial_report_q1.json# Financial Reports (Báo cáo dự toán chi phí)
+├── start.bat                   # Script khởi chạy nhanh 1 lệnh cho Windows
 └── hardhat.config.js           # Cấu hình Hardhat compiler (Solidity 0.8.24) & mạng lưới
 ```
 
@@ -65,7 +66,22 @@ pip install -r backend/requirements.txt
 
 ## III. QUY TRÌNH CHẠY & KIỂM THỬ ĐỒ ÁN (DEMO WORKFLOW)
 
-### Bước 1: Chạy 19 Unit Tests kiểm tra Smart Contract (Tiêu chí 1 & 4)
+### Cách nhanh nhất trên Windows (1 lệnh duy nhất)
+Sau khi cài đặt xong mục II, chỉ cần click đúp vào **`start.bat`** hoặc chạy tại thư mục gốc:
+```bash
+.\start.bat
+```
+Script sẽ tự động:
+1. Mở **Hardhat Node** (cổng `8545`) và chờ RPC sẵn sàng.
+2. Chạy **`npm run deploy:local`** để triển khai 3 hợp đồng, nạp `3.0 ETH` vào Treasury, cấp NFT `#1` và phân phối `10,000 CGT`.
+3. Mở **Backend FastAPI** (`http://localhost:8000/docs`).
+4. Mở **Frontend React DApp** (`http://localhost:3000`).
+
+---
+
+### Chạy thủ công từng bước (hoặc chạy Unit Tests)
+
+#### Bước 1: Chạy 19 Unit Tests kiểm tra Smart Contract (Tiêu chí 1 & 4)
 ```bash
 npx hardhat test
 ```
@@ -77,66 +93,50 @@ npx hardhat test
 
 *(Có thể chạy thêm kịch bản mô phỏng nhanh bằng CLI: `npx hardhat run scripts/simulate_dao.js`.)*
 
----
+#### Bước 2–4: Chạy 3 cửa sổ Terminal riêng lẻ (nếu không dùng `start.bat`)
+- **Terminal 1 (Hardhat Node — cổng `8545`):**
+  ```bash
+  npx hardhat node
+  ```
+- **Terminal 2 (Deploy + Backend FastAPI — cổng `8000`):**
+  ```bash
+  npm run deploy:local
+  .\.venv\Scripts\activate
+  python backend/app.py
+  ```
+- **Terminal 3 (Frontend DApp — cổng `3000`):**
+  ```bash
+  cd frontend
+  npm run dev
+  ```
 
-### Bước 2: Khởi động Mạng Blockchain Local (Hardhat Node)
-Mở **Terminal 1**:
-```bash
-npx hardhat node
-```
-*Node tạo 20 ví test có sẵn `10,000 ETH` và mở RPC tại `http://127.0.0.1:8545` (Chain ID `31337`).*
-
----
-
-### Bước 3: Triển khai Contracts & Khởi động Backend Web3.py (Tiêu chí 2 & 3)
-Mở **Terminal 2**:
-```bash
-npm run deploy:local
-.\.venv\Scripts\activate
-python backend/app.py
-```
-*Script `deploy:local` tự động:*
-1. Triển khai `ClubMembershipNFT`, `ClubGovToken`, `ClubDAO` (`votingDuration = 300s`, `quorumPercentage = 20%`).
-2. Nạp sẵn **3.0 ETH** vào Quỹ Treasury.
-3. Mint Soulbound NFT `#1` cho ví Người đề xuất (Account #1).
-4. Phân phối tổng cung **10,000 CGT** (Quorum 20% = `2,000 CGT`):
-   - `1,000 CGT` cho Proposer (Account #1)
-   - `3,000 CGT` cho Voter 1 (Account #2)
-   - `1,500 CGT` cho Voter 2 (Account #3)
-   - `4,500 CGT` dự trữ tại Deployer (Account #0)
-5. Xuất địa chỉ contract và ABI sang `frontend/src/contracts/` và `backend/contracts/`.
-
-*Backend chạy tại `http://localhost:8000` (Swagger UI tại `http://localhost:8000/docs`).*
-
----
-
-### Bước 4: Khởi động Giao diện Web DApp (Tiêu chí 2)
-Mở **Terminal 3**:
-```bash
-cd frontend
-npm run dev
-```
-*Mở trình duyệt truy cập: `http://localhost:3000`.*
+*Phân bổ khởi tạo sau khi chạy `npm run deploy:local` (Quorum 20% = `2,000 CGT` / `10,000 CGT`):*
+- `Deployer (Account #0)`: `4,500 CGT` + quyền `Owner` (cấp/thu hồi NFT, phát hành CGT)
+- `Proposer (Account #1)`: **Soulbound NFT `#1`** + `1,000 CGT`
+- `Voter 1 (Account #2)`: `3,000 CGT`
+- `Voter 2 (Account #3)`: `1,500 CGT`
+- `Vendor (Account #4)`: ví thụ hưởng nhận ETH giải ngân (`0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65`)
 
 ---
 
 ## IV. KỊCH BẢN DEMO BẰNG METAMASK (LIVE PRESENTATION)
 
 1. **Cấu hình mạng Local trên MetaMask:**
-   - RPC URL: `http://127.0.0.1:8545`
-   - Chain ID: `31337`
-   - Currency Symbol: `ETH`
+   - RPC URL: `http://127.0.0.1:8545` · Chain ID: `31337` · Currency Symbol: `ETH`
+   - Truy cập web bằng **`http://localhost:3000`**.
 
-2. **Import các ví test từ Terminal 1 vào MetaMask:**
+2. **Import các ví test từ cửa sổ Hardhat Node vào MetaMask:**
+   - **Account #0 (`0xf39F...2266` — Admin/Owner):** Dùng để test cấp/thu hồi NFT & phát hành CGT.
    - **Account #1 (`0x7099...79C8` — Proposer):** Có Soulbound NFT `#1` + `1,000 CGT`.
    - **Account #2 (`0x3C44...93BC` — Voter 1):** Không có NFT + `3,000 CGT`.
    - **Account #3 (`0x90F7...b906` — Voter 2):** Không có NFT + `1,500 CGT`.
-   - **Account #4 (`0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65` — Vendor):** Ví thụ hưởng nhận ETH giải ngân.
 
-3. **Các bước trình diễn:**
-   - **Bước 1 (Tạo đề xuất):** Kết nối Account #1 vào tab **Tạo đề xuất**, bấm **Điền ví Vendor mẫu** (`0x15d3...6A65`), nhập số tiền `0.5 ETH`, điền lý do rồi gửi. Hệ thống đẩy tài liệu lên IPFS lấy CID và ghi đề xuất kèm `snapshotBlock` lên Blockchain.
-   - **Bước 2 (Biểu quyết Tán thành):** Chuyển sang Account #2 (`3,000 CGT`) → mở xem tài liệu IPFS trên **Bảng đề xuất** → bấm **Tán thành**. Tổng phiếu tăng lên `3,000 CGT` (vượt ngưỡng Quorum `2,000 CGT`), nút vote tự khóa với thông báo đã bỏ phiếu.
-   - **Bước 3 (Biểu quyết Phản đối):** Chuyển sang Account #3 (`1,500 CGT`) → bấm **Phản đối**. Tiến độ cập nhật `3,000 CGT (66.7%)` vs `1,500 CGT (33.3%)`.
-   - **Bước 4 (Giải ngân tự động):** Bấm **Tua nhanh 5 phút** để kết thúc hạn biểu quyết → trạng thái chuyển sang **Đạt điều kiện** → bấm **Thực thi giải ngân** (hoặc bấm **Chạy bot giải ngân** để Backend Web3.py tự gọi `execute()`). Smart Contract tự trừ `0.5 ETH` từ Treasury (`3.0 → 2.5 ETH`) và chuyển thẳng sang ví Vendor.
+3. **Các bước trình diễn đầy đủ tính năng:**
+   - **Bước 1 (Tạo đề xuất):** Dùng Account #1 vào tab **Tạo đề xuất**, bấm **Điền ví Vendor mẫu**, nhập `0.5 ETH` và kế hoạch → gửi đề xuất (tự đẩy IPFS lấy CID và chốt `snapshotBlock`).
+   - **Bước 2 (Biểu quyết & Bộ lọc):** Chuyển Account #2 (`3,000 CGT`) mở **Xem hồ sơ IPFS** → bấm **Tán thành** (đạt Quorum `2,000 CGT`, nút vote tự khóa). Chuyển Account #3 (`1,500 CGT`) → bấm **Phản đối**. Thử lọc trạng thái trên thanh bộ lọc.
+   - **Bước 3 (Giải ngân tự động):** Bấm **Tua nhanh 5 phút** → trạng thái đổi sang **Đạt điều kiện** → bấm **Thực thi giải ngân** (hoặc **Chạy bot giải ngân** bằng Web3.py). Treasury tự giảm `3.0 → 2.5 ETH` và chuyển `0.5 ETH` thẳng sang ví Vendor.
+   - **Bước 4 (Nạp quỹ Treasury):** Bấm **Nạp quỹ ETH** trong ô **Ngân quỹ Treasury**, chọn `1 ETH` → xác nhận MetaMask để đóng góp thêm ETH trực tiếp vào hợp đồng `ClubDAO`.
+   - **Bước 5 (Thành viên, Ủy quyền & Quản trị):** Vào tab **Thành viên** để thử ủy quyền phiếu `CGT` (`ERC20Votes Delegate`), xem danh sách Soulbound NFT; chuyển sang Account #0 (`Owner`) để thử cấp/thu hồi thẻ NFT và phát hành thêm `CGT`.
+   - **Bước 6 (Nhật ký minh bạch on-chain):** Mở tab **Lịch sử** để kiểm tra toàn bộ sự kiện nạp quỹ, tạo đề xuất, bỏ phiếu và giải ngân kèm số Block và `TxHash`.
 
-> **Lưu ý:** Mỗi khi tắt và mở lại `npx hardhat node`, hãy chạy lại `npm run deploy:local` và xóa dữ liệu nonce cũ trên MetaMask (*Settings → Advanced → Clear activity tab data*).
+> **Lưu ý:** Mỗi khi tắt và mở lại `npx hardhat node` (hoặc chạy lại `start.bat`), hãy vào **MetaMask → Settings → Advanced → Clear activity tab data** để xóa cache nonce cũ.
