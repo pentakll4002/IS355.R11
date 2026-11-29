@@ -119,6 +119,32 @@ function formatIpfsContent(data) {
   return JSON.stringify(data.content || data, null, 2);
 }
 
+function BrandMark({ size = 32, inverted = false }) {
+  return (
+    <svg
+      className="brand-mark"
+      width={size}
+      height={size}
+      viewBox="0 0 36 36"
+      fill="none"
+      aria-hidden="true"
+    >
+      <rect
+        x="0.5"
+        y="0.5"
+        width="35"
+        height="35"
+        rx="7.5"
+        fill={inverted ? '#171920' : '#0b0c0e'}
+        stroke={inverted ? 'rgba(238, 240, 243, 0.18)' : 'none'}
+      />
+      <path d="M18 6L27.2 11.3L18 16.6L8.8 11.3L18 6Z" fill={inverted ? '#4f6bff' : '#3449ff'} />
+      <path d="M8 12.7L17.1 17.95V28.8L8 23.55V12.7Z" fill="#ffffff" />
+      <path d="M28 12.7L18.9 17.95V28.8L28 23.55V12.7Z" fill="#b8c2d1" />
+    </svg>
+  );
+}
+
 export default function App() {
   const [account, setAccount] = useState('');
   const [chainId, setChainId] = useState(null);
@@ -1305,7 +1331,8 @@ export default function App() {
               className="wordmark"
               onClick={() => setActiveTab('board')}
             >
-              UIT DAO
+              <BrandMark size={32} />
+              <span>UIT DAO</span>
             </button>
 
             <nav className="primary-nav" aria-label="Điều hướng chính">
@@ -2584,7 +2611,10 @@ export default function App() {
       {/* INVERTED DARK CLOSING FOOTER */}
       <footer className="site-footer">
         <div className="wrap footer-inner">
-          <div className="footer-brand">UIT Student Club DAO · IS355.R11</div>
+          <div className="footer-brand">
+            <BrandMark size={26} inverted />
+            <span>UIT Student Club DAO · IS355.R11</span>
+          </div>
           <div className="footer-meta">
             <span>DAO: {shortAddress(contractsConfig.ClubDAO)}</span>
             <span>Token: {shortAddress(contractsConfig.ClubGovToken)}</span>

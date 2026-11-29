@@ -194,11 +194,11 @@ textarea {
 
 .wordmark {
   display: inline-flex;
-  align-items: baseline;
-  gap: var(--s-2);
+  align-items: center;
+  gap: 10px;
   font-family: var(--font-display);
-  font-size: 18px;
-  font-weight: 600;
+  font-size: 19px;
+  font-weight: 700;
   letter-spacing: var(--display-tracking);
   color: var(--p-ink);
   text-decoration: none;
@@ -207,6 +207,11 @@ textarea {
   border: none;
   padding: 0;
   cursor: pointer;
+  flex-shrink: 0;
+}
+
+.brand-mark {
+  display: block;
   flex-shrink: 0;
 }
 
@@ -231,11 +236,6 @@ textarea {
   color: var(--p-muted);
   cursor: pointer;
   white-space: nowrap;
-  transition: color var(--m-in) var(--ease);
-}
-
-.nav-tab:hover {
-  color: var(--p-ink);
 }
 
 .nav-tab[aria-current="page"] {
@@ -352,11 +352,6 @@ textarea {
   cursor: pointer;
   border: 1px solid transparent;
   text-decoration: none;
-  transition:
-    background-color var(--m-in) var(--ease),
-    border-color var(--m-in) var(--ease),
-    color var(--m-in) var(--ease),
-    transform var(--m-in) var(--ease);
 }
 
 .btn--primary {
@@ -395,45 +390,9 @@ textarea {
   font-size: 14px;
 }
 
-@media (hover: hover) and (pointer: fine) {
-  .btn:hover:not(:disabled) {
-    transform: translateY(-1px);
-  }
-
-  .btn--primary:hover:not(:disabled) {
-    background: var(--p-accent-hover);
-    border-color: var(--p-accent-hover);
-  }
-
-  .btn--secondary:hover:not(:disabled) {
-    background: var(--p-surface-subtle);
-    border-color: var(--p-ink);
-  }
-
-  .btn--ink:hover:not(:disabled) {
-    background: #1d2026;
-  }
-
-  .btn--for:hover:not(:disabled) {
-    background: #dff2e7;
-    border-color: var(--status-for);
-  }
-
-  .btn--against:hover:not(:disabled) {
-    background: #fae2e0;
-    border-color: var(--status-against);
-  }
-}
-
-.btn:active:not(:disabled) {
-  transform: translateY(1px) scale(0.985);
-  transition-duration: var(--m-press);
-}
-
 .btn:disabled {
   opacity: 0.45;
   cursor: not-allowed;
-  transform: none;
 }
 
 /* Text link action */
@@ -449,12 +408,6 @@ textarea {
   font-size: 14px;
   font-weight: 500;
   cursor: pointer;
-  transition: color var(--m-in) var(--ease), border-color var(--m-in) var(--ease);
-}
-
-.text-link:hover {
-  color: var(--p-action);
-  border-bottom-color: var(--p-action);
 }
 
 /* ==========================================================================
@@ -654,10 +607,6 @@ textarea {
   white-space: nowrap;
 }
 
-.metric-action:hover {
-  text-decoration: underline;
-}
-
 .metric-value {
   font-family: var(--font-display);
   font-size: clamp(24px, 2.2vw, 32px);
@@ -733,26 +682,12 @@ textarea {
   font-weight: 500;
   color: var(--p-ink-soft);
   cursor: pointer;
-  transition:
-    background-color var(--m-in) var(--ease),
-    border-color var(--m-in) var(--ease),
-    color var(--m-in) var(--ease);
-}
-
-.filter-btn:hover {
-  border-color: var(--line-strong);
-  color: var(--p-ink);
 }
 
 .filter-btn--active {
   background: var(--p-ink);
   border-color: var(--p-ink);
   color: var(--p-card);
-}
-
-.filter-btn--active:hover {
-  color: var(--p-card);
-  border-color: var(--p-ink);
 }
 
 .filter-count {
@@ -783,11 +718,6 @@ textarea {
   border: 1px solid var(--line);
   border-radius: var(--r-lg);
   padding: var(--s-6);
-  transition: border-color var(--m-in) var(--ease);
-}
-
-.proposal-card:hover {
-  border-color: var(--line-strong);
 }
 
 .proposal-head {
@@ -906,10 +836,6 @@ textarea {
   font-weight: 500;
   color: var(--p-action);
   cursor: pointer;
-}
-
-.copy-inline:hover {
-  text-decoration: underline;
 }
 
 /* Vote Progress Ledger */
@@ -1111,10 +1037,6 @@ textarea {
   cursor: pointer;
 }
 
-.field-helper-btn:hover {
-  text-decoration: underline;
-}
-
 .field-input,
 .field-textarea {
   width: 100%;
@@ -1125,7 +1047,6 @@ textarea {
   border-radius: var(--r-sm);
   font-size: 16px;
   color: var(--p-ink);
-  transition: border-color 140ms var(--ease), box-shadow 140ms var(--ease);
 }
 
 .field-textarea {
@@ -1138,7 +1059,6 @@ textarea {
 .field-textarea:focus {
   outline: none;
   border-color: var(--p-action);
-  box-shadow: 0 0 0 3px rgba(31, 45, 230, 0.14);
 }
 
 .field-input[aria-invalid="true"],
@@ -1323,14 +1243,6 @@ textarea {
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  transition: border-color var(--m-in) var(--ease), transform 180ms var(--ease);
-}
-
-@media (hover: hover) and (pointer: fine) {
-  .doc-card:hover {
-    border-color: var(--line-strong);
-    transform: translateY(-2px);
-  }
 }
 
 .doc-category {
@@ -1566,11 +1478,6 @@ textarea {
   font-weight: 500;
   color: var(--p-ink-soft);
   cursor: pointer;
-  transition: border-color var(--m-in) var(--ease), background-color var(--m-in) var(--ease);
-}
-
-.preset-btn:hover:not(:disabled) {
-  border-color: var(--p-ink);
 }
 
 .preset-btn--active {
@@ -1604,6 +1511,9 @@ textarea {
 }
 
 .footer-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
   font-family: var(--font-display);
   font-size: 16px;
   font-weight: 500;
