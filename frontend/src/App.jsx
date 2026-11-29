@@ -20,8 +20,26 @@ const STATE_META = {
 const NAV_ITEMS = [
   { id: 'board', label: 'Bảng đề xuất' },
   { id: 'propose', label: 'Tạo đề xuất' },
+  { id: 'members', label: 'Thành viên' },
+  { id: 'history', label: 'Lịch sử' },
   { id: 'ipfs', label: 'Tài liệu IPFS' },
   { id: 'paper', label: 'Lý thuyết' },
+];
+
+const PROPOSAL_FILTERS = [
+  { id: 'all', label: 'Tất cả' },
+  { id: '1', label: 'Đang biểu quyết' },
+  { id: '3', label: 'Đạt điều kiện' },
+  { id: '4', label: 'Đã giải ngân' },
+  { id: '2', label: 'Không đạt' },
+];
+
+const ACTIVITY_FILTERS = [
+  { id: 'all', label: 'Tất cả' },
+  { id: 'deposit', label: 'Nạp quỹ' },
+  { id: 'propose', label: 'Tạo đề xuất' },
+  { id: 'vote', label: 'Biểu quyết' },
+  { id: 'execute', label: 'Giải ngân' },
 ];
 
 const IPFS_LIBRARY = [
@@ -72,6 +90,19 @@ function formatCountdown(secondsLeft) {
   return `Còn ${pad(mins)}:${pad(secs)}`;
 }
 
+function formatTimestamp(tsSeconds) {
+  if (!tsSeconds) return '—';
+  const d = new Date(Number(tsSeconds) * 1000);
+  return d.toLocaleString('vi-VN', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  });
+}
+
 function formatIpfsContent(data) {
   if (!data) return '';
   if (typeof data.content === 'string') {
@@ -93,6 +124,11 @@ export default function App() {
   const [chainId, setChainId] = useState(null);
   const [ethBalance, setEthBalance] = useState('0');
   const [tokenBalance, setTokenBalance] = useState(0);
+  const [votingPower, setVotingPower] = useState(0);
+  const [currentDelegate, setCurrentDelegate] = useState('');
+  const [nftOwner, setNftOwner] = useState('');
+  const [tokenOwner, setTokenOwner] = useState('');
+  const [nftMembers, setNftMembers] = useState([]);
   const [totalTokenSupply, setTotalTokenSupply] = useState(10000);
   const [quorumPercentage, setQuorumPercentage] = useState(
     Number(contractsConfig.quorumPercentage || 20)
@@ -101,7 +137,10 @@ export default function App() {
   const [backendVerified, setBackendVerified] = useState(null);
 
   const [activeTab, setActiveTab] = useState('board');
+  const [statusFilter, setStatusFilter] = useState('all');
+  const [activityFilter, setActivityFilter] = useState('all');
   const [proposals, setProposals] = useState([]);
+  const [activities, setActivities] = useState([]);
   const [treasuryBalance, setTreasuryBalance] = useState('0.000');
   const [loading, setLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -128,11 +167,63 @@ export default function App() {
   const [selectedIpfsData, setSelectedIpfsData] = useState(null);
   const [loadingIpfs, setLoadingIpfs] = useState(false);
 
+  // Deposit Treasury modal state
+  const [depositModalOpen, setDepositModalOpen] = useState(false);
+  const [depositAmount, setDepositAmount] = useState('1');
+  const [depositError, setDepositError] = useState('');
+  const [depositStatus, setDepositStatus] = useState('');
+
+  // Delegation & Admin panel states
+  const [delegateTarget, setDelegateTarget] = useState('');
+  const [delegateError, setDelegateError] = useState('');
+
+  const [mintNftTo, setMintNftTo] = useState('');
+  const [mintNftRole, setMintNftRole] = useState('');
+  const [mintNftError, setMintNftError] = useState('');
+
+  const [mintTokenTo, setMintTokenTo] = useState('');
+  const [mintTokenAmount, setMintTokenAmount] = useState('');
+  const [mintTokenReason, setMintTokenReason] = useState('');
+  const [mintTokenError, setMintTokenError] = useState('');
+
   const isWrongNetwork = Boolean(account && chainId !== null && chainId !== EXPECTED_CHAIN_ID);
+  const isNftAdmin = Boolean(
+    account && nftOwner && account.toLowerCase() === nftOwner.toLowerCase()
+  );
+  const isTokenAdmin = Boolean(
+    account && tokenOwner && account.toLowerCase() === tokenOwner.toLowerCase()
+  );
   const defaultRequiredQuorum = (totalTokenSupply * quorumPercentage) / 100;
   const votingSharePct =
-    totalTokenSupply > 0 ? ((tokenBalance / totalTokenSupply) * 100).toFixed(1) : '0.0';
+    totalTokenSupply > 0 ? ((votingPower / totalTokenSupply) * 100).toFixed(1) : '0.0';
   const activeProposalCount = proposals.filter((p) => p.state === 1).length;
+  const filterCounts = {
+    all: proposals.length,
+    1: proposals.filter((p) => p.state === 1).length,
+    3: proposals.filter((p) => p.state === 3).length,
+    4: proposals.filter((p) => p.state === 4).length,
+    2: proposals.filter((p) => p.state === 2).length,
+  };
+  const filteredProposals =
+    statusFilter === 'all'
+      ? proposals
+      : proposals.filter((p) => String(p.state) === statusFilter);
+  const currentFilterLabel =
+    PROPOSAL_FILTERS.find((f) => f.id === statusFilter)?.label || 'Tất cả';
+
+  const activityCounts = {
+    all: activities.length,
+    deposit: activities.filter((a) => a.type === 'deposit').length,
+    propose: activities.filter((a) => a.type === 'propose').length,
+    vote: activities.filter((a) => a.type === 'vote').length,
+    execute: activities.filter((a) => a.type === 'execute').length,
+  };
+  const filteredActivities =
+    activityFilter === 'all'
+      ? activities
+      : activities.filter((a) => a.type === activityFilter);
+  const currentActivityFilterLabel =
+    ACTIVITY_FILTERS.find((f) => f.id === activityFilter)?.label || 'Tất cả';
 
   const copyText = async (text, key) => {
     try {
@@ -236,27 +327,62 @@ export default function App() {
           providerInstance
         );
 
-        const [treasuryWei, supplyWei, quorumPctRaw, countRaw] = await Promise.all([
-          daoContract.getTreasuryBalance(),
-          tokenContract.totalSupply(),
-          daoContract.quorumPercentage(),
-          daoContract.proposalCount(),
-        ]);
+        const [treasuryWei, supplyWei, quorumPctRaw, countRaw, nftOwnerAddr, tokenOwnerAddr, nftSupplyRaw] =
+          await Promise.all([
+            daoContract.getTreasuryBalance(),
+            tokenContract.totalSupply(),
+            daoContract.quorumPercentage(),
+            daoContract.proposalCount(),
+            nftContract.owner().catch(() => ''),
+            tokenContract.owner().catch(() => ''),
+            nftContract.totalSupply().catch(() => 0n),
+          ]);
 
         const parsedSupply = parseFloat(ethers.formatEther(supplyWei));
         const parsedQuorumPct = Number(quorumPctRaw);
         setTreasuryBalance(parseFloat(ethers.formatEther(treasuryWei)).toFixed(3));
         setTotalTokenSupply(parsedSupply);
         setQuorumPercentage(parsedQuorumPct);
+        setNftOwner(nftOwnerAddr || '');
+        setTokenOwner(tokenOwnerAddr || '');
+
+        // Danh sách hội viên đang sở hữu Soulbound NFT
+        try {
+          const totalCards = Number(nftSupplyRaw);
+          const membersList = [];
+          for (let idx = 0; idx < totalCards; idx++) {
+            const tokenId = await nftContract.tokenByIndex(idx);
+            const [holder, role] = await Promise.all([
+              nftContract.ownerOf(tokenId),
+              nftContract.memberRoles(tokenId),
+            ]);
+            membersList.push({
+              tokenId: Number(tokenId),
+              address: holder,
+              role: role || 'Thành viên chính thức',
+            });
+          }
+          membersList.sort((a, b) => a.tokenId - b.tokenId);
+          setNftMembers(membersList);
+        } catch {
+          setNftMembers([]);
+        }
 
         if (walletAddress) {
-          const [ethWei, tokWei, isMem] = await Promise.all([
+          const [ethWei, tokWei, isMem, votesWei, delegateeAddr] = await Promise.all([
             providerInstance.getBalance(walletAddress),
             tokenContract.balanceOf(walletAddress),
             nftContract.isMember(walletAddress),
+            tokenContract.getVotes(walletAddress).catch(() => null),
+            tokenContract.delegates(walletAddress).catch(() => ''),
           ]);
+          const parsedTok = parseFloat(ethers.formatEther(tokWei));
+          const parsedVotes =
+            votesWei !== null ? parseFloat(ethers.formatEther(votesWei)) : parsedTok;
           setEthBalance(parseFloat(ethers.formatEther(ethWei)).toFixed(4));
-          setTokenBalance(parseFloat(ethers.formatEther(tokWei)));
+          setTokenBalance(parsedTok);
+          setVotingPower(parsedVotes);
+          setCurrentDelegate(delegateeAddr || '');
           setHasNFT(Boolean(isMem));
           verifyWithBackend(walletAddress);
         }
@@ -321,6 +447,120 @@ export default function App() {
         }
 
         setProposals(list.reverse());
+
+        // Đọc toàn bộ nhật ký sự kiện on-chain từ ClubDAO
+        try {
+          const [depositLogs, createdLogs, votedLogs, executedLogs] = await Promise.all([
+            daoContract.queryFilter(daoContract.filters.TreasuryDeposited(), 0, 'latest'),
+            daoContract.queryFilter(daoContract.filters.ProposalCreated(), 0, 'latest'),
+            daoContract.queryFilter(daoContract.filters.Voted(), 0, 'latest'),
+            daoContract.queryFilter(daoContract.filters.ProposalExecuted(), 0, 'latest'),
+          ]);
+
+          const rawEvents = [];
+
+          for (const log of depositLogs) {
+            const sender = log.args?.sender ?? log.args?.[0];
+            const amountWei = log.args?.amount ?? log.args?.[1];
+            rawEvents.push({
+              key: `${log.transactionHash}-${log.index}`,
+              type: 'deposit',
+              badgeLabel: 'Nạp quỹ',
+              badgeSlug: 'succeeded',
+              blockNumber: log.blockNumber,
+              logIndex: log.index,
+              txHash: log.transactionHash,
+              actor: sender,
+              summary: `Nạp ${formatNumber(ethers.formatEther(amountWei), 4)} ETH vào Quỹ Treasury`,
+              detail: `Người gửi: ${shortAddress(sender)}`,
+            });
+          }
+
+          for (const log of createdLogs) {
+            const propId = Number(log.args?.proposalId ?? log.args?.[0]);
+            const proposer = log.args?.proposer ?? log.args?.[1];
+            const recipient = log.args?.recipient ?? log.args?.[2];
+            const amountWei = log.args?.amount ?? log.args?.[3];
+            const title = log.args?.title ?? log.args?.[4];
+            rawEvents.push({
+              key: `${log.transactionHash}-${log.index}`,
+              type: 'propose',
+              badgeLabel: 'Tạo đề xuất',
+              badgeSlug: 'active',
+              blockNumber: log.blockNumber,
+              logIndex: log.index,
+              txHash: log.transactionHash,
+              actor: proposer,
+              summary: `Tạo Đề xuất #${String(propId).padStart(2, '0')}: ${title}`,
+              detail: `Xin giải ngân ${formatNumber(ethers.formatEther(amountWei), 4)} ETH cho ${shortAddress(recipient)} · Bởi ${shortAddress(proposer)}`,
+            });
+          }
+
+          for (const log of votedLogs) {
+            const propId = Number(log.args?.proposalId ?? log.args?.[0]);
+            const voter = log.args?.voter ?? log.args?.[1];
+            const support = Number(log.args?.support ?? log.args?.[2]);
+            const weightWei = log.args?.weight ?? log.args?.[3];
+            rawEvents.push({
+              key: `${log.transactionHash}-${log.index}`,
+              type: 'vote',
+              badgeLabel: support === 1 ? 'Tán thành' : 'Phản đối',
+              badgeSlug: support === 1 ? 'succeeded' : 'defeated',
+              blockNumber: log.blockNumber,
+              logIndex: log.index,
+              txHash: log.transactionHash,
+              actor: voter,
+              summary: `Bỏ phiếu ${support === 1 ? 'Tán thành' : 'Phản đối'} Đề xuất #${String(propId).padStart(2, '0')} (${formatNumber(ethers.formatEther(weightWei), 2)} CGT)`,
+              detail: `Cử tri: ${shortAddress(voter)}`,
+            });
+          }
+
+          for (const log of executedLogs) {
+            const propId = Number(log.args?.proposalId ?? log.args?.[0]);
+            const recipient = log.args?.recipient ?? log.args?.[1];
+            const amountWei = log.args?.amount ?? log.args?.[2];
+            rawEvents.push({
+              key: `${log.transactionHash}-${log.index}`,
+              type: 'execute',
+              badgeLabel: 'Giải ngân',
+              badgeSlug: 'executed',
+              blockNumber: log.blockNumber,
+              logIndex: log.index,
+              txHash: log.transactionHash,
+              actor: recipient,
+              summary: `Tự động giải ngân ${formatNumber(ethers.formatEther(amountWei), 4)} ETH cho Đề xuất #${String(propId).padStart(2, '0')}`,
+              detail: `Ví thụ hưởng: ${shortAddress(recipient)}`,
+            });
+          }
+
+          const uniqueBlocks = [...new Set(rawEvents.map((ev) => ev.blockNumber))];
+          const blockTimestamps = {};
+          await Promise.all(
+            uniqueBlocks.map(async (bn) => {
+              try {
+                const blk = await providerInstance.getBlock(bn);
+                if (blk) blockTimestamps[bn] = Number(blk.timestamp);
+              } catch {
+                blockTimestamps[bn] = 0;
+              }
+            })
+          );
+
+          const enriched = rawEvents
+            .map((ev) => ({
+              ...ev,
+              timestamp: blockTimestamps[ev.blockNumber] || 0,
+            }))
+            .sort((a, b) =>
+              b.blockNumber !== a.blockNumber
+                ? b.blockNumber - a.blockNumber
+                : b.logIndex - a.logIndex
+            );
+
+          setActivities(enriched);
+        } catch (evErr) {
+          console.warn('Không thể tải nhật ký sự kiện on-chain:', evErr);
+        }
       } catch (err) {
         console.warn('Không thể đồng bộ dữ liệu on-chain:', err);
       } finally {
@@ -363,8 +603,11 @@ export default function App() {
         setChainId(null);
         setEthBalance('0');
         setTokenBalance(0);
+        setVotingPower(0);
+        setCurrentDelegate('');
         setHasNFT(false);
         setBackendVerified(null);
+        setActivities([]);
         loadFromBackendFallback();
       }
     };
@@ -405,18 +648,21 @@ export default function App() {
     }
   }, [nowSec, clockOffset, proposals, account, syncOnChainData, loadFromBackendFallback]);
 
-  // Close IPFS modal on Escape
+  // Close modals on Escape
   useEffect(() => {
-    if (!ipfsModalOpen) return;
+    if (!ipfsModalOpen && !depositModalOpen) return;
     const onKeyDown = (e) => {
       if (e.key === 'Escape') {
         setIpfsModalOpen(false);
         setSelectedIpfsData(null);
+        setDepositModalOpen(false);
+        setDepositError('');
+        setDepositStatus('');
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [ipfsModalOpen]);
+  }, [ipfsModalOpen, depositModalOpen]);
 
   const connectWallet = async () => {
     if (!window.ethereum) {
@@ -785,6 +1031,263 @@ export default function App() {
     setSelectedIpfsData(null);
   };
 
+  const openDepositModal = () => {
+    setDepositError('');
+    setDepositStatus('');
+    setDepositModalOpen(true);
+  };
+
+  const closeDepositModal = () => {
+    if (loading) return;
+    setDepositModalOpen(false);
+    setDepositError('');
+    setDepositStatus('');
+  };
+
+  const handleDepositTreasury = async (e) => {
+    e.preventDefault();
+    setDepositError('');
+    setDepositStatus('');
+
+    if (!account) {
+      setDepositError('Vui lòng kết nối ví MetaMask trước khi nạp quỹ.');
+      return;
+    }
+    if (isWrongNetwork) {
+      setDepositError(`Ví đang ở sai mạng. Hãy chuyển sang Hardhat Local (Chain ${EXPECTED_CHAIN_ID}).`);
+      return;
+    }
+
+    const rawAmount = depositAmount.trim();
+    const numericAmount = Number(rawAmount);
+    if (!rawAmount || !Number.isFinite(numericAmount) || numericAmount <= 0) {
+      setDepositError('Nhập số lượng ETH lớn hơn 0.');
+      return;
+    }
+    if (numericAmount >= Number(ethBalance)) {
+      setDepositError(`Số ETH nạp phải nhỏ hơn số dư ví hiện tại (${ethBalance} ETH) để chừa phí gas.`);
+      return;
+    }
+
+    try {
+      setLoading(true);
+      setDepositStatus('Đang chờ xác nhận giao dịch nạp ETH trên MetaMask...');
+
+      const provider = new ethers.BrowserProvider(window.ethereum);
+      const signer = await provider.getSigner();
+      const tx = await signer.sendTransaction({
+        to: contractsConfig.ClubDAO,
+        value: ethers.parseEther(rawAmount),
+      });
+
+      setDepositStatus('Giao dịch đã gửi, đang chờ xác nhận trên khối...');
+      await tx.wait();
+
+      setDepositModalOpen(false);
+      setDepositAmount('1');
+      setDepositStatus('');
+      setBanner({
+        text: `Đã nạp thành công ${rawAmount} ETH vào Quỹ Treasury (Tx: ${shortAddress(tx.hash)}).`,
+        type: 'success',
+      });
+      await syncOnChainData(account, provider);
+    } catch (err) {
+      const reason = err.reason || err.shortMessage || err.message;
+      setDepositError(`Giao dịch nạp quỹ thất bại: ${reason}`);
+      setDepositStatus('');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // Chức năng 5: Ủy quyền biểu quyết (ERC20Votes delegate)
+  const handleDelegateVotes = async (e) => {
+    e.preventDefault();
+    setDelegateError('');
+
+    if (!account) {
+      setDelegateError('Vui lòng kết nối ví MetaMask trước.');
+      return;
+    }
+    if (isWrongNetwork) {
+      setDelegateError(`Hãy chuyển sang mạng Hardhat Local (Chain ${EXPECTED_CHAIN_ID}).`);
+      return;
+    }
+
+    const target = delegateTarget.trim();
+    if (!target || !ethers.isAddress(target)) {
+      setDelegateError('Nhập địa chỉ ví Ethereum hợp lệ (0x..., đủ 42 ký tự).');
+      return;
+    }
+
+    try {
+      setLoading(true);
+      setBanner({ text: 'Đang chờ xác nhận giao dịch ủy quyền biểu quyết trên MetaMask...', type: 'warning' });
+      const provider = new ethers.BrowserProvider(window.ethereum);
+      const signer = await provider.getSigner();
+      const tokenContract = new ethers.Contract(
+        contractsConfig.ClubGovToken,
+        ClubGovTokenAbi,
+        signer
+      );
+
+      const tx = await tokenContract.delegate(target);
+      await tx.wait();
+
+      setDelegateTarget('');
+      const isSelf = target.toLowerCase() === account.toLowerCase();
+      setBanner({
+        text: isSelf
+          ? 'Đã khôi phục quyền tự biểu quyết (self-delegate) cho ví hiện tại.'
+          : `Đã ủy quyền biểu quyết CGT sang ví ${shortAddress(target)}.`,
+        type: 'success',
+      });
+      await syncOnChainData(account, provider);
+    } catch (err) {
+      const reason = err.reason || err.shortMessage || err.message;
+      setDelegateError(`Ủy quyền thất bại: ${reason}`);
+      setBanner({ text: `Lỗi ủy quyền biểu quyết: ${reason}`, type: 'danger' });
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // Chức năng 4A: Cấp thẻ Soulbound NFT cho thành viên mới (Admin)
+  const handleMintMemberNFT = async (e) => {
+    e.preventDefault();
+    setMintNftError('');
+
+    if (!isNftAdmin) {
+      setMintNftError('Chỉ ví Quản trị hợp đồng NFT (Owner) mới có quyền cấp thẻ.');
+      return;
+    }
+    const target = mintNftTo.trim();
+    const role = mintNftRole.trim();
+    if (!target || !ethers.isAddress(target)) {
+      setMintNftError('Nhập địa chỉ ví thành viên hợp lệ (0x...).');
+      return;
+    }
+    if (!role) {
+      setMintNftError('Nhập vai trò hoặc ban chuyên môn của thành viên.');
+      return;
+    }
+
+    try {
+      setLoading(true);
+      setBanner({ text: 'Đang chờ xác nhận giao dịch cấp Thẻ Soulbound NFT...', type: 'warning' });
+      const provider = new ethers.BrowserProvider(window.ethereum);
+      const signer = await provider.getSigner();
+      const nftContract = new ethers.Contract(
+        contractsConfig.ClubMembershipNFT,
+        ClubMembershipNFTAbi,
+        signer
+      );
+
+      const tx = await nftContract.mintMemberCard(target, role);
+      await tx.wait();
+
+      setMintNftTo('');
+      setMintNftRole('');
+      setBanner({
+        text: `Đã cấp Thẻ Soulbound NFT cho ví ${shortAddress(target)} (${role}).`,
+        type: 'success',
+      });
+      await syncOnChainData(account, provider);
+    } catch (err) {
+      const reason = err.reason || err.shortMessage || err.message;
+      setMintNftError(`Cấp thẻ thất bại: ${reason}`);
+      setBanner({ text: `Lỗi cấp Thẻ NFT: ${reason}`, type: 'danger' });
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // Chức năng 4B: Thu hồi thẻ Soulbound NFT (Admin)
+  const handleRevokeMemberNFT = async (tokenId, holderAddress) => {
+    if (!isNftAdmin) return;
+    try {
+      setLoading(true);
+      setBanner({
+        text: `Đang chờ xác nhận thu hồi Thẻ NFT #${tokenId} của ví ${shortAddress(holderAddress)}...`,
+        type: 'warning',
+      });
+      const provider = new ethers.BrowserProvider(window.ethereum);
+      const signer = await provider.getSigner();
+      const nftContract = new ethers.Contract(
+        contractsConfig.ClubMembershipNFT,
+        ClubMembershipNFTAbi,
+        signer
+      );
+
+      const tx = await nftContract.revokeMemberCard(tokenId);
+      await tx.wait();
+
+      setBanner({
+        text: `Đã thu hồi thành công Thẻ Soulbound NFT #${tokenId}.`,
+        type: 'success',
+      });
+      await syncOnChainData(account, provider);
+    } catch (err) {
+      const reason = err.reason || err.shortMessage || err.message;
+      setBanner({ text: `Lỗi thu hồi thẻ NFT: ${reason}`, type: 'danger' });
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // Chức năng 4C: Phát hành thêm Token CGT (Admin)
+  const handleMintGovToken = async (e) => {
+    e.preventDefault();
+    setMintTokenError('');
+
+    if (!isTokenAdmin) {
+      setMintTokenError('Chỉ ví Quản trị hợp đồng Token (Owner) mới có quyền phát hành CGT.');
+      return;
+    }
+    const target = mintTokenTo.trim();
+    const rawAmount = mintTokenAmount.trim();
+    const reasonText = mintTokenReason.trim() || 'Thưởng đóng góp thành viên';
+
+    if (!target || !ethers.isAddress(target)) {
+      setMintTokenError('Nhập địa chỉ ví nhận token hợp lệ (0x...).');
+      return;
+    }
+    if (!rawAmount || !Number.isFinite(Number(rawAmount)) || Number(rawAmount) <= 0) {
+      setMintTokenError('Nhập số lượng CGT lớn hơn 0.');
+      return;
+    }
+
+    try {
+      setLoading(true);
+      setBanner({ text: 'Đang chờ xác nhận giao dịch phát hành Token CGT...', type: 'warning' });
+      const provider = new ethers.BrowserProvider(window.ethereum);
+      const signer = await provider.getSigner();
+      const tokenContract = new ethers.Contract(
+        contractsConfig.ClubGovToken,
+        ClubGovTokenAbi,
+        signer
+      );
+
+      const tx = await tokenContract.mint(target, ethers.parseEther(rawAmount), reasonText);
+      await tx.wait();
+
+      setMintTokenTo('');
+      setMintTokenAmount('');
+      setMintTokenReason('');
+      setBanner({
+        text: `Đã phát hành ${formatNumber(rawAmount, 2)} CGT cho ví ${shortAddress(target)}.`,
+        type: 'success',
+      });
+      await syncOnChainData(account, provider);
+    } catch (err) {
+      const reason = err.reason || err.shortMessage || err.message;
+      setMintTokenError(`Phát hành token thất bại: ${reason}`);
+      setBanner({ text: `Lỗi phát hành CGT: ${reason}`, type: 'danger' });
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const chainNow = nowSec + clockOffset;
 
   return (
@@ -803,7 +1306,6 @@ export default function App() {
               onClick={() => setActiveTab('board')}
             >
               UIT DAO
-              <span className="wordmark-tag">IS355</span>
             </button>
 
             <nav className="primary-nav" aria-label="Điều hướng chính">
@@ -825,15 +1327,15 @@ export default function App() {
             {account ? (
               <>
                 {hasNFT && <span className="role-tag role-tag--member">Hội viên NFT</span>}
-                {backendVerified && (
-                  <span className="role-tag role-tag--verified">Web3.py</span>
-                )}
-                <div className="wallet-chip" title={account}>
+                <div
+                  className="wallet-chip"
+                  title={`${account} · ${formatNumber(tokenBalance, 2)} CGT · ${ethBalance} ETH`}
+                >
                   <span>{shortAddress(account)}</span>
                   <span className="wallet-divider" aria-hidden="true" />
                   <span className="wallet-balance">{formatNumber(tokenBalance, 0)} CGT</span>
-                  <span className="wallet-divider" aria-hidden="true" />
-                  <span>{ethBalance} ETH</span>
+                  <span className="wallet-divider wallet-eth-part" aria-hidden="true" />
+                  <span className="wallet-eth-part">{Number(ethBalance).toFixed(2)} ETH</span>
                 </div>
               </>
             ) : (
@@ -875,7 +1377,7 @@ export default function App() {
             <div className="masthead-top">
               <div className="masthead-copy">
                 <p className="eyebrow">
-                  <span>Câu lạc bộ Sinh viên UIT</span>
+                  <span>Câu lạc bộ Sinh viên UIT · IS355</span>
                   <span className="eyebrow-sep" aria-hidden="true">
                     /
                   </span>
@@ -886,6 +1388,14 @@ export default function App() {
                       ? `Sai mạng: Chain ${chainId} (yêu cầu ${EXPECTED_CHAIN_ID})`
                       : `Hardhat Local · Chain ${chainId || EXPECTED_CHAIN_ID}`}
                   </span>
+                  {backendVerified && (
+                    <>
+                      <span className="eyebrow-sep" aria-hidden="true">
+                        /
+                      </span>
+                      <span className="eyebrow-verified">Đã xác thực Web3.py</span>
+                    </>
+                  )}
                 </p>
                 <h1 id="page-heading" className="page-title">
                   Quản trị ngân quỹ phi tập trung
@@ -962,7 +1472,16 @@ export default function App() {
             {/* 4-COLUMN LEDGER METRICS STRIP */}
             <div className="metrics-strip" aria-label="Tổng quan ngân quỹ và quản trị">
               <div className="metric-cell">
-                <span className="metric-label">Ngân quỹ Treasury</span>
+                <div className="metric-label-row">
+                  <span className="metric-label">Ngân quỹ Treasury</span>
+                  <button
+                    type="button"
+                    className="metric-action"
+                    onClick={openDepositModal}
+                  >
+                    Nạp quỹ ETH
+                  </button>
+                </div>
                 <div className="metric-value metric-value--accent">{treasuryBalance} ETH</div>
                 <span className="metric-note">Tự động giải ngân on-chain</span>
               </div>
@@ -984,7 +1503,7 @@ export default function App() {
 
               <div className="metric-cell">
                 <span className="metric-label">Quyền biểu quyết của bạn</span>
-                <div className="metric-value">{formatNumber(tokenBalance, 0)} CGT</div>
+                <div className="metric-value">{formatNumber(votingPower, 0)} CGT</div>
                 <span className="metric-note num">
                   {account
                     ? `${votingSharePct}% tổng cung · ${
@@ -1018,6 +1537,21 @@ export default function App() {
                 </button>
               </div>
 
+              <div className="filter-bar" role="group" aria-label="Lọc đề xuất theo trạng thái">
+                {PROPOSAL_FILTERS.map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    className={`filter-btn ${statusFilter === f.id ? 'filter-btn--active' : ''}`}
+                    aria-pressed={statusFilter === f.id}
+                    onClick={() => setStatusFilter(f.id)}
+                  >
+                    <span>{f.label}</span>
+                    <span className="filter-count num">{filterCounts[f.id] ?? 0}</span>
+                  </button>
+                ))}
+              </div>
+
               {proposals.length === 0 ? (
                 <div className="empty-state">
                   <h3>Chưa có đề xuất nào trên hệ thống</h3>
@@ -1033,9 +1567,24 @@ export default function App() {
                     {account ? 'Đi tới biểu mẫu tạo đề xuất' : 'Xem tài liệu quản trị IPFS'}
                   </button>
                 </div>
+              ) : filteredProposals.length === 0 ? (
+                <div className="empty-state">
+                  <h3>Không có đề xuất nào ở trạng thái “{currentFilterLabel}”</h3>
+                  <p>
+                    Hiện chưa có đề xuất nào khớp với bộ lọc đang chọn. Chuyển về chế độ xem tất
+                    cả để theo dõi toàn bộ danh sách.
+                  </p>
+                  <button
+                    type="button"
+                    className="btn btn--secondary"
+                    onClick={() => setStatusFilter('all')}
+                  >
+                    Xem tất cả đề xuất
+                  </button>
+                </div>
               ) : (
                 <div className="proposal-list">
-                  {proposals.map((prop) => {
+                  {filteredProposals.map((prop) => {
                     const totalVotes = prop.forVotes + prop.againstVotes;
                     const forPercent = totalVotes > 0 ? (prop.forVotes / totalVotes) * 100 : 0;
                     const againstPercent =
@@ -1399,7 +1948,503 @@ export default function App() {
             </section>
           )}
 
-          {/* TAB 3: IPFS DOCUMENTS */}
+          {/* TAB 3: MEMBERS, DELEGATION & ADMIN */}
+          {activeTab === 'members' && (
+            <section aria-labelledby="members-heading">
+              <div className="section-head">
+                <div>
+                  <h2 id="members-heading" className="section-title">
+                    Thành viên, ủy quyền biểu quyết và quản trị
+                  </h2>
+                  <p className="section-sub">
+                    Quản lý ủy quyền phiếu ERC20Votes, danh sách hội viên Soulbound NFT và bảng cấp
+                    quyền dành cho quản trị viên hợp đồng.
+                  </p>
+                </div>
+              </div>
+
+              <div className="members-stack">
+                {/* CHỨC NĂNG 5: ỦY QUYỀN BIỂU QUYẾT (DELEGATE) */}
+                <article className="paper-block">
+                  <div className="block-head">
+                    <div>
+                      <h3>1. Ủy quyền biểu quyết (ERC20Votes Delegate)</h3>
+                      <p className="block-sub">
+                        Ủy quyền toàn bộ sức nặng phiếu CGT cho một đại diện khác bỏ phiếu hộ, hoặc
+                        tự ủy quyền lại cho chính mình. Hiệu lực áp dụng từ các đề xuất tạo mới.
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="delegate-summary num">
+                    <div className="meta-item">
+                      <span className="meta-label">Số dư CGT đang giữ</span>
+                      <span className="meta-value">{formatNumber(tokenBalance, 2)} CGT</span>
+                    </div>
+                    <div className="meta-item">
+                      <span className="meta-label">Sức nặng phiếu hiện tại (getVotes)</span>
+                      <span className="meta-value">{formatNumber(votingPower, 2)} CGT</span>
+                    </div>
+                    <div className="meta-item">
+                      <span className="meta-label">Đang ủy quyền cho</span>
+                      <span className="meta-value mono">
+                        {!account
+                          ? 'Chưa kết nối ví'
+                          : !currentDelegate || currentDelegate === ethers.ZeroAddress
+                            ? 'Chưa ủy quyền'
+                            : currentDelegate.toLowerCase() === account.toLowerCase()
+                              ? `Chính mình (${shortAddress(account)})`
+                              : shortAddress(currentDelegate)}
+                      </span>
+                    </div>
+                  </div>
+
+                  <form className="inline-form" onSubmit={handleDelegateVotes} noValidate>
+                    <div className="field" style={{ marginBottom: 0, flex: 1 }}>
+                      <div className="field-head">
+                        <label htmlFor="delegate-target">Địa chỉ ví nhận ủy quyền</label>
+                        <div className="preset-row">
+                          {account && (
+                            <button
+                              type="button"
+                              className="field-helper-btn"
+                              onClick={() => {
+                                setDelegateTarget(account);
+                                setDelegateError('');
+                              }}
+                            >
+                              Tự ủy quyền cho mình
+                            </button>
+                          )}
+                          {contractsConfig.sampleAccounts?.voter1 && (
+                            <button
+                              type="button"
+                              className="field-helper-btn"
+                              onClick={() => {
+                                setDelegateTarget(contractsConfig.sampleAccounts.voter1);
+                                setDelegateError('');
+                              }}
+                            >
+                              Chọn Voter 1
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      <div className="inline-input-row">
+                        <input
+                          id="delegate-target"
+                          className="field-input mono"
+                          type="text"
+                          placeholder="0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC"
+                          value={delegateTarget}
+                          onChange={(e) => {
+                            setDelegateTarget(e.target.value);
+                            setDelegateError('');
+                          }}
+                          aria-invalid={Boolean(delegateError)}
+                          disabled={loading || !account}
+                        />
+                        <button
+                          type="submit"
+                          className="btn btn--ink"
+                          disabled={loading || !account || isWrongNetwork}
+                        >
+                          {loading ? 'Đang ký...' : 'Cập nhật ủy quyền'}
+                        </button>
+                      </div>
+                      {delegateError && <p className="field-error">{delegateError}</p>}
+                    </div>
+                  </form>
+                </article>
+
+                {/* DANH SÁCH HỘI VIÊN SOULBOUND NFT */}
+                <article className="paper-block">
+                  <div className="block-head">
+                    <div>
+                      <h3>2. Danh sách hội viên Soulbound NFT ({nftMembers.length})</h3>
+                      <p className="block-sub">
+                        Các ví dưới đây đang sở hữu thẻ ClubMembershipNFT không thể chuyển nhượng và
+                        có quyền khởi tạo đề xuất chi quỹ.
+                      </p>
+                    </div>
+                  </div>
+
+                  {nftMembers.length === 0 ? (
+                    <p className="section-sub">
+                      Chưa có hội viên NFT nào (hoặc hãy kết nối ví ở mạng Hardhat Local 31337 để
+                      tải danh sách).
+                    </p>
+                  ) : (
+                    <div className="table-wrap">
+                      <table className="activity-table">
+                        <thead>
+                          <tr>
+                            <th>Mã thẻ</th>
+                            <th>Địa chỉ hội viên</th>
+                            <th>Vai trò / Ban</th>
+                            <th>Chế độ thẻ</th>
+                            {isNftAdmin && <th>Thao tác quản trị</th>}
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {nftMembers.map((m) => (
+                            <tr key={m.tokenId}>
+                              <td className="mono">#{String(m.tokenId).padStart(2, '0')}</td>
+                              <td className="mono">
+                                <div className="activity-tx">
+                                  <span>{shortAddress(m.address)}</span>
+                                  <button
+                                    type="button"
+                                    className="copy-inline"
+                                    onClick={() => copyText(m.address, `nft-${m.tokenId}`)}
+                                  >
+                                    {copiedKey === `nft-${m.tokenId}` ? 'Đã sao chép' : 'Sao chép'}
+                                  </button>
+                                </div>
+                              </td>
+                              <td>{m.role}</td>
+                              <td>
+                                <span className="status-badge status-badge--active">
+                                  Soulbound
+                                </span>
+                              </td>
+                              {isNftAdmin && (
+                                <td>
+                                  <button
+                                    type="button"
+                                    className="btn btn--against btn--compact"
+                                    onClick={() => handleRevokeMemberNFT(m.tokenId, m.address)}
+                                    disabled={loading}
+                                  >
+                                    Thu hồi thẻ
+                                  </button>
+                                </td>
+                              )}
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </article>
+
+                {/* CHỨC NĂNG 4: BẢNG QUẢN TRỊ ADMIN (MINT NFT & MINT CGT) */}
+                <article className="paper-block">
+                  <div className="block-head">
+                    <div>
+                      <h3>3. Bảng quản trị thành viên và token (Chỉ dành cho Owner)</h3>
+                      <p className="block-sub">
+                        Cấp thẻ Soulbound NFT cho thành viên mới gia nhập và phát hành thêm Token
+                        quản trị CGT ghi nhận đóng góp.
+                      </p>
+                    </div>
+                  </div>
+
+                  {!isNftAdmin && !isTokenAdmin ? (
+                    <div className="banner" style={{ marginBottom: 0 }}>
+                      <p className="banner-text">
+                        Ví hiện tại không phải quản trị viên hợp đồng. Hãy chuyển MetaMask sang ví
+                        Deployer (Owner:{' '}
+                        <span className="mono">
+                          {nftOwner ? shortAddress(nftOwner) : '0xf39F...2266'}
+                        </span>
+                        ) để cấp/thu hồi Thẻ NFT và phát hành thêm CGT.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="admin-grid">
+                      {/* Form cấp NFT */}
+                      <form
+                        className="admin-subcard"
+                        onSubmit={handleMintMemberNFT}
+                        noValidate
+                      >
+                        <h4>Cấp Thẻ hội viên Soulbound NFT</h4>
+                        <div className="field">
+                          <div className="field-head">
+                            <label htmlFor="mint-nft-to">Địa chỉ ví thành viên</label>
+                            {contractsConfig.sampleAccounts?.voter1 && (
+                              <button
+                                type="button"
+                                className="field-helper-btn"
+                                onClick={() => {
+                                  setMintNftTo(contractsConfig.sampleAccounts.voter1);
+                                  setMintNftError('');
+                                }}
+                              >
+                                Điền ví Voter 1
+                              </button>
+                            )}
+                          </div>
+                          <input
+                            id="mint-nft-to"
+                            className="field-input mono"
+                            type="text"
+                            placeholder="0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC"
+                            value={mintNftTo}
+                            onChange={(e) => {
+                              setMintNftTo(e.target.value);
+                              setMintNftError('');
+                            }}
+                            disabled={loading}
+                          />
+                        </div>
+
+                        <div className="field">
+                          <div className="field-head">
+                            <label htmlFor="mint-nft-role">Vai trò / Ban chuyên môn</label>
+                          </div>
+                          <input
+                            id="mint-nft-role"
+                            className="field-input"
+                            type="text"
+                            placeholder="Ví dụ: Ban Chuyên Môn Blockchain"
+                            value={mintNftRole}
+                            onChange={(e) => {
+                              setMintNftRole(e.target.value);
+                              setMintNftError('');
+                            }}
+                            disabled={loading}
+                          />
+                        </div>
+
+                        {mintNftError && (
+                          <p className="field-error" style={{ marginBottom: '12px' }}>
+                            {mintNftError}
+                          </p>
+                        )}
+
+                        <button
+                          type="submit"
+                          className="btn btn--primary btn--compact"
+                          disabled={loading || !isNftAdmin}
+                        >
+                          {loading ? 'Đang xử lý...' : 'Cấp thẻ Soulbound NFT'}
+                        </button>
+                      </form>
+
+                      {/* Form phát hành Token CGT */}
+                      <form
+                        className="admin-subcard"
+                        onSubmit={handleMintGovToken}
+                        noValidate
+                      >
+                        <h4>Phát hành Token quản trị (CGT)</h4>
+                        <div className="field">
+                          <div className="field-head">
+                            <label htmlFor="mint-tok-to">Địa chỉ ví nhận CGT</label>
+                            {contractsConfig.sampleAccounts?.voter2 && (
+                              <button
+                                type="button"
+                                className="field-helper-btn"
+                                onClick={() => {
+                                  setMintTokenTo(contractsConfig.sampleAccounts.voter2);
+                                  setMintTokenError('');
+                                }}
+                              >
+                                Điền ví Voter 2
+                              </button>
+                            )}
+                          </div>
+                          <input
+                            id="mint-tok-to"
+                            className="field-input mono"
+                            type="text"
+                            placeholder="0x90F79bf6EB2c4f870365E785982E1f101E93b906"
+                            value={mintTokenTo}
+                            onChange={(e) => {
+                              setMintTokenTo(e.target.value);
+                              setMintTokenError('');
+                            }}
+                            disabled={loading}
+                          />
+                        </div>
+
+                        <div className="field">
+                          <div className="field-head">
+                            <label htmlFor="mint-tok-amt">Số lượng CGT cấp thêm</label>
+                          </div>
+                          <input
+                            id="mint-tok-amt"
+                            className="field-input mono"
+                            type="number"
+                            min="1"
+                            step="100"
+                            placeholder="500"
+                            value={mintTokenAmount}
+                            onChange={(e) => {
+                              setMintTokenAmount(e.target.value);
+                              setMintTokenError('');
+                            }}
+                            disabled={loading}
+                          />
+                        </div>
+
+                        <div className="field">
+                          <div className="field-head">
+                            <label htmlFor="mint-tok-reason">Lý do thưởng</label>
+                          </div>
+                          <input
+                            id="mint-tok-reason"
+                            className="field-input"
+                            type="text"
+                            placeholder="Ví dụ: Đóng góp tổ chức workshop"
+                            value={mintTokenReason}
+                            onChange={(e) => setMintTokenReason(e.target.value)}
+                            disabled={loading}
+                          />
+                        </div>
+
+                        {mintTokenError && (
+                          <p className="field-error" style={{ marginBottom: '12px' }}>
+                            {mintTokenError}
+                          </p>
+                        )}
+
+                        <button
+                          type="submit"
+                          className="btn btn--ink btn--compact"
+                          disabled={loading || !isTokenAdmin}
+                        >
+                          {loading ? 'Đang xử lý...' : 'Phát hành Token CGT'}
+                        </button>
+                      </form>
+                    </div>
+                  )}
+                </article>
+              </div>
+            </section>
+          )}
+
+          {/* TAB 4: ON-CHAIN ACTIVITY HISTORY */}
+          {activeTab === 'history' && (
+            <section aria-labelledby="history-heading">
+              <div className="section-head">
+                <div>
+                  <h2 id="history-heading" className="section-title">
+                    Nhật ký minh bạch on-chain
+                  </h2>
+                  <p className="section-sub">
+                    Toàn bộ lịch sử nạp quỹ, tạo đề xuất, biểu quyết và giải ngân được đọc trực
+                    tiếp từ sự kiện hợp đồng thông minh ClubDAO.
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  className="btn btn--secondary btn--compact"
+                  onClick={handleManualRefresh}
+                  disabled={loading || refreshing}
+                >
+                  {refreshing ? 'Đang tải...' : 'Cập nhật nhật ký'}
+                </button>
+              </div>
+
+              <div className="filter-bar" role="group" aria-label="Lọc lịch sử theo loại sự kiện">
+                {ACTIVITY_FILTERS.map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    className={`filter-btn ${activityFilter === f.id ? 'filter-btn--active' : ''}`}
+                    aria-pressed={activityFilter === f.id}
+                    onClick={() => setActivityFilter(f.id)}
+                  >
+                    <span>{f.label}</span>
+                    <span className="filter-count num">{activityCounts[f.id] ?? 0}</span>
+                  </button>
+                ))}
+              </div>
+
+              {!account ? (
+                <div className="empty-state">
+                  <h3>Chưa kết nối ví MetaMask</h3>
+                  <p>
+                    Kết nối ví MetaMask ở mạng Hardhat Local (31337) để truy vấn trực tiếp nhật ký
+                    sự kiện on-chain từ Blockchain.
+                  </p>
+                  <button
+                    type="button"
+                    className="btn btn--secondary"
+                    onClick={connectWallet}
+                    disabled={loading}
+                  >
+                    Kết nối ví ngay
+                  </button>
+                </div>
+              ) : filteredActivities.length === 0 ? (
+                <div className="empty-state">
+                  <h3>
+                    {activities.length === 0
+                      ? 'Chưa có sự kiện nào được ghi nhận'
+                      : `Không có sự kiện nào thuộc mục “${currentActivityFilterLabel}”`}
+                  </h3>
+                  <p>
+                    Mọi giao dịch nạp ETH, tạo đề xuất, bỏ phiếu và giải ngân sẽ xuất hiện công
+                    khai tại đây ngay sau khi xác nhận khối.
+                  </p>
+                  {activityFilter !== 'all' && (
+                    <button
+                      type="button"
+                      className="btn btn--secondary"
+                      onClick={() => setActivityFilter('all')}
+                    >
+                      Xem tất cả sự kiện
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <div className="activity-panel">
+                  <div className="table-wrap">
+                    <table className="activity-table">
+                      <thead>
+                        <tr>
+                          <th>Sự kiện</th>
+                          <th>Nội dung giao dịch</th>
+                          <th>Khối và thời gian</th>
+                          <th>Mã giao dịch (TxHash)</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {filteredActivities.map((ev) => (
+                          <tr key={ev.key}>
+                            <td>
+                              <span className={`status-badge status-badge--${ev.badgeSlug}`}>
+                                {ev.badgeLabel}
+                              </span>
+                            </td>
+                            <td>
+                              <div className="activity-summary">{ev.summary}</div>
+                              <div className="activity-detail mono">{ev.detail}</div>
+                            </td>
+                            <td className="num">
+                              <div className="mono activity-block">Block #{ev.blockNumber}</div>
+                              <div className="activity-time">
+                                {formatTimestamp(ev.timestamp)}
+                              </div>
+                            </td>
+                            <td className="mono">
+                              <div className="activity-tx">
+                                <span>{shortAddress(ev.txHash)}</span>
+                                <button
+                                  type="button"
+                                  className="copy-inline"
+                                  onClick={() => copyText(ev.txHash, `tx-${ev.key}`)}
+                                >
+                                  {copiedKey === `tx-${ev.key}` ? 'Đã sao chép' : 'Sao chép'}
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* TAB 4: IPFS DOCUMENTS */}
           {activeTab === 'ipfs' && (
             <section aria-labelledby="ipfs-heading">
               <div className="section-head">
@@ -1547,6 +2592,121 @@ export default function App() {
           </div>
         </div>
       </footer>
+
+      {/* DEPOSIT TREASURY MODAL */}
+      {depositModalOpen && (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="modal-deposit-title"
+          onClick={closeDepositModal}
+        >
+          <div className="modal-dialog modal-dialog--compact" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <div>
+                <h3 id="modal-deposit-title" className="modal-title">
+                  Nạp ETH vào Quỹ Treasury
+                </h3>
+                <p className="modal-cid">Hợp đồng ClubDAO: {contractsConfig.ClubDAO}</p>
+              </div>
+              <button
+                type="button"
+                className="btn btn--secondary btn--compact"
+                onClick={closeDepositModal}
+                disabled={loading}
+              >
+                Đóng
+              </button>
+            </div>
+
+            <form onSubmit={handleDepositTreasury} noValidate>
+              <div className="deposit-summary num">
+                <div>
+                  <span className="meta-label">Quỹ Treasury hiện tại</span>
+                  <strong>{treasuryBalance} ETH</strong>
+                </div>
+                <div>
+                  <span className="meta-label">Số dư ví của bạn</span>
+                  <strong>{account ? `${ethBalance} ETH` : 'Chưa kết nối ví'}</strong>
+                </div>
+              </div>
+
+              <div className="field">
+                <div className="field-head">
+                  <label htmlFor="deposit-eth-input">Số lượng ETH muốn đóng góp</label>
+                  <div className="preset-row">
+                    {['0.5', '1', '2'].map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        className={`preset-btn ${depositAmount === preset ? 'preset-btn--active' : ''}`}
+                        onClick={() => {
+                          setDepositAmount(preset);
+                          setDepositError('');
+                        }}
+                        disabled={loading}
+                      >
+                        {preset} ETH
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <input
+                  id="deposit-eth-input"
+                  className="field-input mono"
+                  type="number"
+                  min="0.001"
+                  step="0.1"
+                  placeholder="1.0"
+                  value={depositAmount}
+                  onChange={(e) => {
+                    setDepositAmount(e.target.value);
+                    setDepositError('');
+                  }}
+                  aria-invalid={Boolean(depositError)}
+                  aria-describedby={depositError ? 'err-deposit' : 'hint-deposit'}
+                  disabled={loading}
+                />
+                {depositError ? (
+                  <p id="err-deposit" className="field-error">
+                    {depositError}
+                  </p>
+                ) : (
+                  <p id="hint-deposit" className="field-hint">
+                    ETH gửi trực tiếp vào hàm receive() của hợp đồng ClubDAO và được ghi nhận công
+                    khai qua sự kiện TreasuryDeposited.
+                  </p>
+                )}
+              </div>
+
+              {depositStatus && (
+                <p className="form-status" role="status" style={{ marginBottom: '16px' }}>
+                  {depositStatus}
+                </p>
+              )}
+
+              <div className="modal-footer">
+                <button
+                  type="button"
+                  className="btn btn--secondary btn--compact"
+                  onClick={closeDepositModal}
+                  disabled={loading}
+                >
+                  Hủy
+                </button>
+                <button
+                  type="submit"
+                  className="btn btn--primary btn--compact"
+                  disabled={loading || !account || isWrongNetwork}
+                >
+                  {loading ? 'Đang gửi giao dịch...' : 'Xác nhận nạp quỹ'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* IPFS DOCUMENT MODAL */}
       {ipfsModalOpen && selectedIpfsData && (

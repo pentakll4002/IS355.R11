@@ -188,7 +188,7 @@ textarea {
 .brand-group {
   display: flex;
   align-items: center;
-  gap: var(--s-6);
+  gap: var(--s-5);
   min-width: 0;
 }
 
@@ -197,7 +197,7 @@ textarea {
   align-items: baseline;
   gap: var(--s-2);
   font-family: var(--font-display);
-  font-size: 19px;
+  font-size: 18px;
   font-weight: 600;
   letter-spacing: var(--display-tracking);
   color: var(--p-ink);
@@ -207,21 +207,14 @@ textarea {
   border: none;
   padding: 0;
   cursor: pointer;
-}
-
-.wordmark-tag {
-  font-family: var(--font-mono);
-  font-size: 13px;
-  font-weight: 400;
-  letter-spacing: 0;
-  color: var(--p-muted);
+  flex-shrink: 0;
 }
 
 /* Primary Navigation Tabs inside header */
 .primary-nav {
   display: flex;
   align-items: stretch;
-  gap: var(--s-5);
+  gap: 16px;
   height: var(--nav-h);
 }
 
@@ -233,7 +226,7 @@ textarea {
   background: transparent;
   border: none;
   padding: 0 2px;
-  font-size: 15px;
+  font-size: 14.5px;
   font-weight: 500;
   color: var(--p-muted);
   cursor: pointer;
@@ -270,20 +263,21 @@ textarea {
 .wallet-chip {
   display: inline-flex;
   align-items: center;
-  gap: var(--s-3);
-  height: 44px;
-  padding: 0 var(--s-3);
+  gap: 10px;
+  height: 40px;
+  padding: 0 12px;
   background: var(--p-bg);
   border: 1px solid var(--line);
   border-radius: var(--r-btn);
   font-family: var(--font-mono);
   font-size: 13px;
   color: var(--p-ink);
+  white-space: nowrap;
 }
 
 .wallet-divider {
   width: 1px;
-  height: 16px;
+  height: 14px;
   background: var(--line-strong);
 }
 
@@ -295,10 +289,10 @@ textarea {
 .role-tag {
   display: inline-flex;
   align-items: center;
-  height: 30px;
-  padding: 0 10px;
+  height: 28px;
+  padding: 0 9px;
   border-radius: var(--r-sm);
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 500;
   white-space: nowrap;
   border: 1px solid var(--line);
@@ -527,6 +521,12 @@ textarea {
   font-weight: 500;
 }
 
+.eyebrow-verified {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--status-for);
+}
+
 .page-title {
   margin: 0 0 var(--s-2);
   font-family: var(--font-display);
@@ -631,6 +631,33 @@ textarea {
   margin-bottom: var(--s-3);
 }
 
+.metric-label-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: var(--s-2);
+  margin-bottom: var(--s-3);
+}
+
+.metric-label-row .metric-label {
+  margin-bottom: 0;
+}
+
+.metric-action {
+  background: none;
+  border: none;
+  padding: 0;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--p-action);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.metric-action:hover {
+  text-decoration: underline;
+}
+
 .metric-value {
   font-family: var(--font-display);
   font-size: clamp(24px, 2.2vw, 32px);
@@ -680,6 +707,66 @@ textarea {
   margin: var(--s-1) 0 0;
   font-size: 15px;
   color: var(--p-muted);
+}
+
+/* ==========================================================================
+   Proposal Status Filter Bar
+   ========================================================================== */
+.filter-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--s-2);
+  margin-bottom: var(--s-5);
+}
+
+.filter-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-2);
+  min-height: 38px;
+  padding: 0 14px;
+  background: var(--p-card);
+  border: 1px solid var(--line);
+  border-radius: var(--r-btn);
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--p-ink-soft);
+  cursor: pointer;
+  transition:
+    background-color var(--m-in) var(--ease),
+    border-color var(--m-in) var(--ease),
+    color var(--m-in) var(--ease);
+}
+
+.filter-btn:hover {
+  border-color: var(--line-strong);
+  color: var(--p-ink);
+}
+
+.filter-btn--active {
+  background: var(--p-ink);
+  border-color: var(--p-ink);
+  color: var(--p-card);
+}
+
+.filter-btn--active:hover {
+  color: var(--p-card);
+  border-color: var(--p-ink);
+}
+
+.filter-count {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  padding: 1px 6px;
+  border-radius: 3px;
+  background: var(--p-bg);
+  color: var(--p-muted);
+}
+
+.filter-btn--active .filter-count {
+  background: rgba(255, 255, 255, 0.16);
+  color: var(--p-card);
 }
 
 /* ==========================================================================
@@ -1078,6 +1165,148 @@ textarea {
 }
 
 /* ==========================================================================
+   Members, Delegation & Admin Panel
+   ========================================================================== */
+.members-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-5);
+}
+
+.block-head {
+  margin-bottom: var(--s-4);
+}
+
+.block-head h3 {
+  margin: 0 0 6px;
+}
+
+.block-sub {
+  margin: 0;
+  font-size: 15px;
+  color: var(--p-muted);
+  max-width: 72ch;
+}
+
+.delegate-summary {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--s-4);
+  padding: var(--s-4);
+  margin-bottom: var(--s-5);
+  background: var(--p-surface-subtle);
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+}
+
+.inline-form {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--s-3);
+}
+
+.inline-input-row {
+  display: flex;
+  gap: var(--s-3);
+  align-items: stretch;
+}
+
+.inline-input-row .field-input {
+  flex: 1;
+}
+
+.admin-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--s-5);
+}
+
+.admin-subcard {
+  padding: var(--s-5);
+  background: var(--p-surface-subtle);
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+}
+
+.admin-subcard h4 {
+  margin: 0 0 var(--s-4);
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--p-ink);
+}
+
+/* ==========================================================================
+   On-Chain Activity Log Table
+   ========================================================================== */
+.activity-panel {
+  background: var(--p-card);
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  overflow: hidden;
+}
+
+.activity-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 15px;
+}
+
+.activity-table th,
+.activity-table td {
+  padding: 16px 18px;
+  text-align: left;
+  vertical-align: top;
+  border-bottom: 1px solid var(--line);
+}
+
+.activity-table th {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--p-muted);
+  background: var(--p-surface-subtle);
+  white-space: nowrap;
+}
+
+.activity-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.activity-summary {
+  font-size: 15px;
+  font-weight: 500;
+  color: var(--p-ink);
+  margin-bottom: 4px;
+}
+
+.activity-detail {
+  font-size: 13px;
+  color: var(--p-muted);
+}
+
+.activity-block {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--p-ink);
+  margin-bottom: 2px;
+  white-space: nowrap;
+}
+
+.activity-time {
+  font-size: 13px;
+  color: var(--p-muted);
+  white-space: nowrap;
+}
+
+.activity-tx {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-2);
+  font-size: 13px;
+  color: var(--p-ink-soft);
+  white-space: nowrap;
+}
+
+/* ==========================================================================
    IPFS Documents Hub (3-up equal height grid)
    ========================================================================== */
 .doc-grid {
@@ -1297,6 +1526,59 @@ textarea {
   word-break: break-word;
 }
 
+.modal-dialog--compact {
+  max-width: 520px;
+}
+
+.deposit-summary {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--s-4);
+  padding: var(--s-4);
+  margin-bottom: var(--s-5);
+  background: var(--p-surface-subtle);
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+}
+
+.deposit-summary strong {
+  display: block;
+  margin-top: 2px;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--p-ink);
+}
+
+.preset-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.preset-btn {
+  height: 28px;
+  padding: 0 10px;
+  background: var(--p-surface-subtle);
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--p-ink-soft);
+  cursor: pointer;
+  transition: border-color var(--m-in) var(--ease), background-color var(--m-in) var(--ease);
+}
+
+.preset-btn:hover:not(:disabled) {
+  border-color: var(--p-ink);
+}
+
+.preset-btn--active {
+  background: var(--status-active-bg);
+  border-color: var(--status-active-line);
+  color: var(--status-active);
+}
+
 .modal-footer {
   display: flex;
   justify-content: flex-end;
@@ -1341,6 +1623,12 @@ textarea {
 /* ==========================================================================
    Responsive Breakpoints (1024, 768, 640, 390, 320)
    ========================================================================== */
+@media (max-width: 1220px) {
+  .wallet-eth-part {
+    display: none;
+  }
+}
+
 @media (max-width: 1023px) {
   .primary-nav {
     display: none;
@@ -1378,8 +1666,14 @@ textarea {
 
   .form-layout,
   .doc-grid,
-  .paper-points {
+  .paper-points,
+  .delegate-summary,
+  .admin-grid {
     grid-template-columns: 1fr;
+  }
+
+  .inline-input-row {
+    flex-direction: column;
   }
 }
 
